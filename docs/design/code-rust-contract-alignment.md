@@ -1,7 +1,8 @@
 # `tantra-adapters` — Python ↔ Rust Canonical Contract Alignment
 
 Documents the cross-language contract alignment delivered by plan 0003
-(`docs/plans/0003-cross-repo-integration.md`): how the Python canonical
+(see the [`tantra-adapters` plans index](../plans/README.md) — Implemented, commit `4fda74e`):
+how the Python canonical
 models (`tantra_adapters/common/models.py`) map onto the Rust serde wire
 shapes in `tantra-core` (`src/market.rs` — the tagged `Tick` enum;
 `src/order.rs` — `OrderRequest` / `OrderAck` / `CancelRequest` / `OrderStatus`
