@@ -9,7 +9,17 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Severity | Status | Plan |
 |---|-------|----------|--------|------|
-| — | *(none)* | — | — | — |
+| [0008](0008-order-idempotency-and-replay.md) | No idempotency token or algo tag; POSTs auto-retry and replay | critical | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0009](0009-entry-point-adapter-contract.md) | Entry-point plugins do not satisfy the wheel `Adapter` contract | high | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0010](0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | high | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0011](0011-live-order-gate.md) | Python live order path un-gated | high | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0012](0012-instrument-resolution-and-tokens.md) | Raw broker identifiers leak through the ACL; no instrument master | high | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0013](0013-missing-data-as-zero.md) | Missing data fabricated as zero (fake prices and margins) | high | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0014](0014-session-expiry-and-refresh.md) | Session expiry hardcoded; unlocked refresh; unofficial login | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0015](0015-credential-redaction.md) | Secrets are plain `str`; no redaction in repr/dump/exceptions | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0016](0016-timestamp-normalisation.md) | Naive datetimes and mixed IST/UTC | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0017](0017-tick-stream-resilience.md) | Tick streaming lacks reconnect/resubscribe/backpressure | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0018](0018-proactive-rate-limiting.md) | Rate limiting reactive only, not per API key | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
 
 ## Closed Gaps
 
