@@ -8,8 +8,8 @@
 
 - `pyproject.toml:25-31` registers `DhanAdapter` etc. under entry-point group `tantra.adapters`.
 - `tantra-ffi/python/tantra/adapters/registry.py` `create()` raises `AdapterError` unless the factory returns an `Adapter` (ABC at `tantra-ffi/python/tantra/adapters/base.py:71`, async `connect`/`disconnect`/`capabilities`).
-- `tantra_adapters/common/base.py:20` `BaseRestAdapter` is a sync, non-`Adapter` class: sync `connect()` at `tantra_adapters/common/base.py:162`, no `capabilities`, no `session()`.
-- `tantra_adapters/registry.py:30-43` has a parallel `load_adapters()` with a bare `except Exception` fallback that silently swaps in the built-in class, hiding the broken entry point (the wheel registry records it in `discovery_errors`).
+- `tantra_adapters/common/base.py:20` `BaseRestAdapter` is a sync, non-`Adapter` class: sync `connect()` at `tantra_adapters/common/base.py:157`, no `capabilities`, no `session()`.
+- `tantra_adapters/registry.py:30-43` has a parallel `load_adapters()` that never checks the `Adapter` contract: a bare `except Exception` (`:36-38`) swallows the entry-point load error and re-imports the same target by hand, and the built-in `BROKER_ADAPTERS` map is used only when no entry point loads at all (`:41-42`). So the sync classes pass this registry and fail only in the wheel's `create()`, which records them in `discovery_errors`.
 - Nothing under `tantra_adapters/` imports `tantra.adapters.*`; only `tantra_adapters/_compat.py:13` imports `tantra`. `pyproject.toml:13` depends on `tantra>=0.1.0` but it is effectively unused.
 
 ## Why
