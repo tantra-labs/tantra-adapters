@@ -120,6 +120,7 @@ def test_place_order_returns_pending_with_broker_order_id() -> None:
             quantity="10",
             order_type=OrderType.LIMIT,
             limit_price="2450.00",
+            client_order_id="01234567-89ab-4cde-8123-456789abcdef",
         )
     )
     assert order.order_id == "KT-5555"
@@ -162,6 +163,7 @@ def test_place_order_missing_order_id_raises_value_error() -> None:
                 side=OrderSide.BUY,
                 quantity="10",
                 order_type=OrderType.MARKET,
+                client_order_id="01234567-89ab-4cde-8123-456789abcdef",
             )
         )
 

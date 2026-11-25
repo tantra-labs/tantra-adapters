@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from tantra_adapters.common.codec import from_plain, to_plain
+from tantra_adapters.common.idempotency import tag_matches_client_order_id
 from tantra_adapters.common.models import (
     Bar,
     Margin,
@@ -16,6 +17,7 @@ from tantra_adapters.common.models import (
     OrderStatus,
     Position,
     Quote,
+    client_order_id_meta,
 )
 from tantra_adapters.common.parse import as_decimal
 from tantra_adapters.common.protocols import Adapter
@@ -24,24 +26,7 @@ _SEED = Decimal("100.00")
 
 
 class PaperBroker:
-    """Deterministic offline broker simulation (no network, no wall clock).
-
-    Market orders fill immediately at the simulated quote; limit orders fill
-    only when the quote crosses the limit price. Fills are exact ``Decimal``
-    arithmetic.
-
-    Optional realism knobs (all default off so CI stays deterministic):
-
-    - ``order_book`` — per-instrument ``(bid_price, bid_qty, ask_price,
-      ask_qty)`` depth levels; market orders execute against the ask (BUY) or
-      bid (SELL) and fill only up to the available depth.
-    - ``slippage`` — fractional price slippage (e.g. ``"0.001"`` = 10 bps)
-      applied to market fills (BUY fills at ask * (1+slippage)).
-    - ``latency_ms`` — simulated order latency recorded on ``Order.meta``.
-    - ``reject_rate`` + ``reject_seed`` — seeded rejection probability that
-      simulates risk-limit breaches; orders draw a deterministic pseudo-random
-      number, so a fixed seed replays identically.
-    """
+    """Deterministic offline broker simulation (no network, no wall clock)."""
 
     def __init__(
         self,
@@ -162,12 +147,25 @@ class PaperBroker:
                 status=order.status,
                 message=order.message,
                 ts=order.ts,
-                meta={"latency_ms": self._latency_ms},
+                meta={**order.meta, "latency_ms": self._latency_ms},
             )
         self._orders[order_id] = order
         if fill_price is not None and fill_qty > 0:
             self._apply_fill(request.instrument, request.side, fill_qty, fill_price)
         return order
+
+    def get_orders(self) -> list[Order]:
+        return list(self._orders.values())
+
+    def find_order_by_client_id(self, client_order_id: str) -> Order | None:
+        for order in self._orders.values():
+            raw_cid = order.meta.get("client_order_id")
+            if isinstance(raw_cid, str) and raw_cid == client_order_id:
+                return order
+            raw_tag = order.meta.get("tag")
+            if isinstance(raw_tag, str) and tag_matches_client_order_id(raw_tag, client_order_id):
+                return order
+        return None
 
     def _market_execution(
         self,
@@ -175,14 +173,6 @@ class PaperBroker:
         quote: Decimal,
         fill_qty: Decimal,
     ) -> tuple[Decimal, Decimal]:
-        """Execute a market order against the order book / quote.
-
-        Returns ``(fill_price, fill_qty)``. With an ``order_book`` the fill
-        price is the ask (BUY) or bid (SELL) level and the fill is capped at
-        the available depth; without one the quote price fills the full
-        quantity. Slippage (if configured) widens the fill price against the
-        taker.
-        """
         fill_qty = min(fill_qty, request.quantity)
         levels = self._order_book.get(request.instrument) if self._order_book else None
         if levels is not None:
@@ -216,6 +206,7 @@ class PaperBroker:
                 price=order.price,
                 status=OrderStatus.CANCELLED,
                 message="cancelled by user",
+                meta=dict(order.meta),
             )
             self._orders[order_id] = cancelled
             return cancelled
@@ -265,6 +256,7 @@ class PaperBroker:
             price=price,
             status=status,
             message=message,
+            meta=client_order_id_meta(request),
         )
 
 
@@ -315,10 +307,7 @@ class RecordingAdapter:
 
 
 class ReplayingAdapter:
-    """Replays a recorded JSONL fixture deterministically.
-
-    Unknown calls raise ``KeyError`` so fixture gaps surface as test failures.
-    """
+    """Replays a recorded JSONL fixture deterministically."""
 
     def __init__(self, records: list[dict[str, object]]) -> None:
         self._records = list(records)

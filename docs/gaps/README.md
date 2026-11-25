@@ -9,7 +9,6 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Severity | Status | Plan |
 |---|-------|----------|--------|------|
-| [0008](0008-order-idempotency-and-replay.md) | No idempotency token or algo tag; POSTs auto-retry and replay | critical | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0009](0009-entry-point-adapter-contract.md) | Entry-point plugins do not satisfy the wheel `Adapter` contract | high | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0010](0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | high | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0011](0011-live-order-gate.md) | Python live order path un-gated | high | open | [0005](../plans/0005-design-review-2026-11.md) |
@@ -32,6 +31,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | 0005 | No TOTP / headless authentication flow | plan 0002 Phase B — `common/auth.py`: stdlib RFC 6238 `totp_code` + `login_zerodha`/`login_angelone`/`login_upstox` + `SessionState` expiry tracking (`tests/test_auth.py`), `2026-11-13` |
 | 0006 | `PaperBroker` uses a single price; no order-book or partial-fill realism | plan 0002 Phase C — optional `order_book` depth (bid/ask qty caps), `slippage`, `latency_ms` (on `Order.meta`), seeded `reject_rate`/`reject_seed` risk-limit rejection; defaults stay deterministic for CI, `2026-11-13` |
 | 0007 | `configs/` TOML templates: 3 of 7 present, no loader, no parse tests | plan 0002 Phase C — `AdapterConfig.from_toml(path)` (stdlib `tomllib`) + `angelone/upstox/fyers/kotak/iifl.toml` templates + directory-driven `tests/test_config.py` parse suite + credential-sourcing guidance, `2026-11-13` |
+| 0008 | No idempotency token or algo tag on orders; POSTs auto-retry and replay | plan 0005 Phase A — `common/idempotency.py` (`encode_order_tag` matching Rust Base32 golden vectors, `AmbiguousOrderError`), fail-closed `place_order` tag emission across all 7 REST adapters (`tag`/`ordertag`/`correlationId`/`orderTag`), `idempotent=False` non-retry on `PooledHttpTransport`/`RetryTransport`, no 401 replay on non-idempotent POSTs, and `get_orders`/`find_order_by_client_id`/`reconcile_order` order-book lookup (`tests/test_idempotency_and_replay.py`), `2026-11-25` |
 
 Closed gap docs were removed from `docs/gaps/` on closure per `.agents/rules/gap-tracking.md`
 §4 (the active `docs/gaps/` set holds open gaps only; history records the documents).

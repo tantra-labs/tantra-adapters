@@ -2,9 +2,9 @@
 
 Phase B (plan 0004) adds :class:`PooledHttpTransport`, a keep-alive
 ``http.client`` transport that reuses one connection per host. Phase A adds
-:class:`RetryTransport`, a bounded ``429`` backoff/retry wrapper. The
-``HttpTransport`` protocol contract (``request(...) -> (status, body)``)
-stays intact so tests can always inject :class:`MockTransport`.
+:class:`RetryTransport`, a bounded ``429`` backoff/retry wrapper. Non-idempotent
+requests (``idempotent=False``, e.g. ``POST`` order placement) are never
+automatically retried on connection drops, timeouts, or ``429``.
 """
 
 from __future__ import annotations
@@ -57,12 +57,7 @@ def _headers_map(headers: Message | None) -> ResponseHeaders:
 
 
 class _KeepAliveHTTPConnection(http.client.HTTPConnection):
-    """``http.client`` connection with TCP_NODELAY for low-latency keep-alive.
-
-    Nagle's algorithm can add a delayed-ACK round-trip (~40 ms) to every
-    request on a reused connection; brokers serving high-frequency clients
-    keep keep-alive sockets tuned for this, so the pooled client opts out too.
-    """
+    """``http.client`` connection with TCP_NODELAY for low-latency keep-alive."""
 
     def connect(self) -> None:
         super().connect()
@@ -80,13 +75,7 @@ class _KeepAliveHTTPSConnection(http.client.HTTPSConnection):
 
 
 class UrllibTransport:
-    """Standard-library HTTP transport (no external dependencies).
-
-    JSON payloads are decoded with ``parse_float=decimal.Decimal`` so broker
-    numeric fields never pass through binary floating point. Each request
-    opens a fresh connection (no keep-alive) — see
-    :class:`PooledHttpTransport` for a connection-reusing alternative.
-    """
+    """Standard-library HTTP transport (no external dependencies)."""
 
     def __init__(self, timeout: float = 15.0) -> None:
         self.timeout = timeout
@@ -101,7 +90,10 @@ class UrllibTransport:
         headers: dict[str, str] | None = None,
         params: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
+        *,
+        idempotent: bool = True,
     ) -> tuple[int, Any]:
+        del idempotent
         if params:
             url = f"{url}?{urllib.parse.urlencode(params)}"
         body: bytes | None = None
@@ -121,14 +113,9 @@ class UrllibTransport:
 class PooledHttpTransport:
     """Keep-alive ``http.client`` transport reusing one connection per host.
 
-    Connections are pooled by ``(scheme, host, port)`` and reused across
-    requests (HTTP/1.1 keep-alive), avoiding the per-request TCP+TLS
-    handshake cost of :class:`UrllibTransport`. A stale pooled connection is
-    detected on the first failure, closed, and re-established exactly once
-    before the error surfaces. JSON decoding matches :class:`UrllibTransport`
-    (``parse_float=Decimal``).
-
-    The pool is not thread-safe; create one transport per adapter instance.
+    Stale-connection retry occurs ONLY for idempotent requests
+    (``idempotent=True``). Non-idempotent requests (``idempotent=False``) fail
+    immediately after a single attempt so live orders are never sent twice.
     """
 
     def __init__(self, timeout: float = 15.0, max_connections: int = 8) -> None:
@@ -175,6 +162,8 @@ class PooledHttpTransport:
         headers: dict[str, str] | None = None,
         params: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
+        *,
+        idempotent: bool = True,
     ) -> tuple[int, Any]:
         if params:
             url = f"{url}?{urllib.parse.urlencode(params)}"
@@ -187,7 +176,8 @@ class PooledHttpTransport:
             path = f"{path}?{split.query}"
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
         last_error: BaseException | None = None
-        for _ in range(2):
+        max_attempts = 2 if idempotent else 1
+        for _ in range(max_attempts):
             connection = self._get_connection(scheme, host, port)
             try:
                 connection.request(method, path, body=body, headers=headers or {})
@@ -196,7 +186,7 @@ class PooledHttpTransport:
                 self.last_headers = _headers_map(response.headers)
                 return response.status, _decode_json(raw)
             except (http.client.HTTPException, OSError) as exc:
-                # The pooled connection may have gone stale; retry once fresh.
+                # Drop the broken/stale connection; only idempotent calls retry.
                 self._drop_connection(scheme, host, port)
                 last_error = exc
         assert last_error is not None
@@ -206,13 +196,8 @@ class PooledHttpTransport:
 class RetryTransport:
     """Bounded ``429`` backoff/retry wrapper around any :class:`HttpTransport`.
 
-    On a ``429`` the wrapper honours the broker's ``Retry-After`` response
-    header (exposed by the inner transport on ``last_headers``) when present,
-    clamped to ``max_delay``; otherwise it waits an exponentially increasing
-    ``base_delay * 2**attempt`` plus up to ``jitter`` seconds of random
-    jitter. ``max_attempts`` bounds the total number of requests, so retry
-    never runs forever; when every attempt is rate-limited the last ``429``
-    body surfaces as a :class:`BrokerApiError`.
+    Non-idempotent calls (``idempotent=False``) execute at most once and never
+    retry on ``429``.
     """
 
     def __init__(
@@ -267,19 +252,22 @@ class RetryTransport:
         headers: dict[str, str] | None = None,
         params: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
+        *,
+        idempotent: bool = True,
     ) -> tuple[int, Any]:
+        effective_attempts = self.max_attempts if idempotent else 1
         attempts = 0
         last_body: Any = None
-        while attempts < self.max_attempts:
+        while attempts < effective_attempts:
             attempts += 1
             status, body = self.inner.request(
-                method, url, headers=headers, params=params, payload=payload
+                method, url, headers=headers, params=params, payload=payload, idempotent=idempotent
             )
             if status != 429:
                 self.last_request_attempts = attempts
                 return status, body
             last_body = body
-            if attempts >= self.max_attempts:
+            if attempts >= effective_attempts:
                 break
             self._sleep(self._delay(attempts - 1))
         self.last_request_attempts = attempts
@@ -289,15 +277,7 @@ class RetryTransport:
 
 
 class MockTransport:
-    """Deterministic transport serving canned responses from a URL map.
-
-    Values may be a single ``(status, body)`` or a list of them, consumed in
-    order — per-URL sequences let contract tests script ``429 -> 200`` or
-    ``401 -> 200`` flows. Response headers are supplied via the ``headers``
-    map (or :meth:`add`'s ``headers``) and exposed on ``last_headers`` so
-    :class:`RetryTransport` can read ``Retry-After``. Every request is
-    recorded in ``history`` as ``(key, url, payload, headers)``.
-    """
+    """Deterministic transport serving canned responses from a URL map."""
 
     def __init__(
         self,
@@ -310,6 +290,7 @@ class MockTransport:
             for key, response_headers in (headers or {}).items()
         }
         self.history: list[tuple[str, str, dict[str, Any] | None, dict[str, str]]] = []
+        self.idempotent_history: list[bool] = []
         #: Lower-cased response headers of the most recent canned response.
         self.last_headers: ResponseHeaders = {}
 
@@ -320,10 +301,13 @@ class MockTransport:
         headers: dict[str, str] | None = None,
         params: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
+        *,
+        idempotent: bool = True,
     ) -> tuple[int, Any]:
         del params
         key = f"{method.upper()} {url}"
         self.history.append((key, url, payload, dict(headers or {})))
+        self.idempotent_history.append(idempotent)
         if key not in self.responses:
             raise MockTransportError(key, url, sorted(self.responses))
         entry = self.responses[key]
@@ -350,12 +334,7 @@ class MockTransport:
 
 
 class MockTransportError(KeyError):
-    """Raised when a mock has no canned response for a requested URL.
-
-    Carries the unmatched method+URL and the recorded response keys so a
-    contract-test failure names the exact missing fixture instead of a bare
-    ``KeyError``.
-    """
+    """Raised when a mock has no canned response for a requested URL."""
 
     def __init__(self, key: str, url: str, recorded: list[str]) -> None:
         self.key = key
@@ -365,12 +344,7 @@ class MockTransportError(KeyError):
 
 
 class MockWebSocketTransport:
-    """Deterministic in-memory WebSocket for offline tick-stream contract tests.
-
-    Pre-canned ``frames`` are replayed in order on :meth:`receive`; ``close()``
-    raises ``ConnectionError`` so the adapter's read loop terminates. Every
-    connect/subscribe/unsubscribe call is recorded in ``history``.
-    """
+    """Deterministic in-memory WebSocket for offline tick-stream contract tests."""
 
     def __init__(self, frames: list[str] | None = None) -> None:
         self.frames: list[str] = list(frames or [])

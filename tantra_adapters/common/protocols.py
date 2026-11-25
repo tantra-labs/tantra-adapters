@@ -24,6 +24,8 @@ class HttpTransport(Protocol):
         headers: dict[str, str] | None = None,
         params: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
+        *,
+        idempotent: bool = True,
     ) -> tuple[int, Any]:
         """Perform a request and return ``(status_code, decoded_json_body)``."""
         ...

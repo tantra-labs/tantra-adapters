@@ -10,7 +10,7 @@
 - `tantra_adapters/common/auth.py:96-135` `login_zerodha` posts to `https://kite.zerodha.com/api/login` and `/api/totp`: undocumented web endpoints with terms-of-service risk (Kite Connect officially requires interactive login).
 - `tantra_adapters/common/base.py:236-241`: refresh-before-expiry only runs when both `session` and `token_refresh` are supplied; both default to `None`, so by default nothing refreshes. `SessionState.expires_at` is an `int` unix time read from `time.time()`.
 - Refresh is a callback that re-runs the full TOTP login with no lock: concurrent threads sharing one adapter can each re-login and invalidate each other's token (one session per key).
-- `tantra_adapters/common/base.py:256` retries on 401 and replays a non-idempotent POST (see [0008](0008-order-idempotency-and-replay.md)).
+- `tantra_adapters/common/base.py:256` retries on 401 and replays a non-idempotent POST (see [0008 (closed)](README.md#closed-gaps)).
 
 ## Why
 
@@ -29,4 +29,4 @@ Sessions expire mid-day around 03:30-06:00 IST and concurrent refreshes race, ea
 ## Related
 
 - Root plan 0019 P2.5 (covers `ensure_valid` wiring only); root gap 0027 (singleton session gateway per API key).
-- [0008](0008-order-idempotency-and-replay.md).
+- [0008 (closed)](README.md#closed-gaps).

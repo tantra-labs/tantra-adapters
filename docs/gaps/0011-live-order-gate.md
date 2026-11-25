@@ -13,7 +13,7 @@
 
 ## Why
 
-One config typo (`paper=false`) routes real money through an untagged, non-retry-safe path (see [0008](0008-order-idempotency-and-replay.md)). The decision in plan 0001 is documentation only; nothing enforces it. Related to root gap 0013 (pre-trade risk gate not single, shared or fail-closed): this path never touches `RiskEngine`.
+One config typo (`paper=false`) routes real money through an untagged, non-retry-safe path (see [0008 (closed)](README.md#closed-gaps)). The decision in plan 0001 is documentation only; nothing enforces it. Related to root gap 0013 (pre-trade risk gate not single, shared or fail-closed): this path never touches `RiskEngine`.
 
 ## How to close it
 
@@ -28,4 +28,4 @@ One config typo (`paper=false`) routes real money through an untagged, non-retry
 
 - Root gap 0013 (single fail-closed risk gate).
 - Plan 0001 (implemented) is the decision; this gap is its enforcement.
-- [0008](0008-order-idempotency-and-replay.md).
+- [0008 (closed)](README.md#closed-gaps).

@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from tantra_adapters.common.base import BaseRestAdapter
+from tantra_adapters.common.idempotency import encode_order_tag, normalize_order_status
 from tantra_adapters.common.models import (
     Bar,
     Margin,
@@ -54,7 +55,6 @@ class DhanAdapter(BaseRestAdapter):
         return {"access-token": self.credentials.access_token}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        # Dhan market feed keys on the broker security id; drop the exchange prefix.
         return [_dhan_symbol(instrument) for instrument in instruments]
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
@@ -105,12 +105,7 @@ class DhanAdapter(BaseRestAdapter):
         return Quote(instrument=instrument, last_price=last_price)
 
     def get_bars(self, instrument: str, interval: str = "1D", days: int = 100) -> list[Bar]:
-        """Fetch historical OHLCV candles from Dhan's charting endpoint.
-
-        ``interval`` maps to Dhan's ``1|5|15|30|60|1D`` resolution codes and
-        ``days`` bounds the inclusive from/to date range. Exact ``Decimal``
-        OHLCV is parsed into canonical :class:`Bar` records.
-        """
+        """Fetch historical OHLCV candles from Dhan's charting endpoint."""
         segment, symbol = self._exchange_segment(instrument)
         resolution = _dhan_interval(interval)
         from_date, to_date = self._bars_range(days)
@@ -146,6 +141,7 @@ class DhanAdapter(BaseRestAdapter):
         return bars[-days:] if days else bars
 
     def place_order(self, request: OrderRequest) -> Order:
+        wire_tag = encode_order_tag(request, max_len=30, alphanumeric_only=True)
         segment, symbol = self._exchange_segment(request.instrument)
         order_type = {
             OrderType.LIMIT: "LIMIT",
@@ -162,10 +158,16 @@ class DhanAdapter(BaseRestAdapter):
             "securityId": symbol,
             "quantity": str(request.quantity),
             "price": str(request.limit_price or 0),
+            "correlationId": wire_tag,
         }
         if request.trigger_price is not None:
             payload["triggerPrice"] = str(request.trigger_price)
-        body = self._post("/v2/orders", payload)
+        body = self._place_order_post(
+            "/v2/orders",
+            payload,
+            client_order_id=request.client_order_id or wire_tag,
+            tag=wire_tag,
+        )
         order_id = body.get("orderId")
         if order_id is None:
             raise ValueError(f"order submission failed: {body!r}")
@@ -177,8 +179,44 @@ class DhanAdapter(BaseRestAdapter):
             filled_quantity=Decimal(0),
             price=request.limit_price,
             status=OrderStatus.PENDING,
-            meta=client_order_id_meta(request),
+            meta=client_order_id_meta(request, tag=wire_tag),
         )
+
+    def get_orders(self) -> list[Order]:
+        body = self._get("/v2/orders")
+        raw_items = body if isinstance(body, list) else body.get("data", [])
+        orders: list[Order] = []
+        for item in raw_items or []:
+            if not isinstance(item, dict):
+                continue
+            price_raw = item.get("price") or item.get("averageTradedPrice")
+            price = as_decimal(price_raw) if price_raw not in (None, "", 0, "0") else None
+            meta: dict[str, object] = {}
+            tag_val = item.get("correlationId") or item.get("tag")
+            if tag_val is not None:
+                meta["tag"] = str(tag_val)
+            side = (
+                OrderSide.BUY
+                if str(item.get("transactionType", "BUY")).upper() == "BUY"
+                else OrderSide.SELL
+            )
+            filled_raw = item.get("filledQty") or item.get("tradedQuantity") or 0
+            orders.append(
+                Order(
+                    order_id=str(item.get("orderId", "")),
+                    instrument=f"{item.get('exchangeSegment', '')}:{item.get('tradingSymbol', '')}",
+                    side=side,
+                    quantity=as_decimal(item.get("quantity", 0)),
+                    filled_quantity=as_decimal(filled_raw),
+                    price=price,
+                    status=normalize_order_status(item.get("orderStatus")),
+                    message=str(item["omsErrorDescription"])
+                    if item.get("omsErrorDescription")
+                    else None,
+                    meta=meta,
+                )
+            )
+        return orders
 
     def cancel_order(self, order_id: str) -> Order:
         body = self._delete(f"/v2/orders/{order_id}")

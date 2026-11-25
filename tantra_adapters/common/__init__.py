@@ -14,6 +14,13 @@ from tantra_adapters.common.contract import (
     to_rust_tick,
 )
 from tantra_adapters.common.fixtures import load_fixture, record_fixture
+from tantra_adapters.common.idempotency import (
+    AmbiguousOrderError,
+    decode_uuid_tag,
+    encode_order_tag,
+    normalize_order_status,
+    tag_matches_client_order_id,
+)
 from tantra_adapters.common.logging import (
     CallSummary,
     get_logger,
@@ -53,6 +60,7 @@ from tantra_adapters.common.transport import (
 __all__ = [
     "Adapter",
     "AdapterConfig",
+    "AmbiguousOrderError",
     "Bar",
     "BaseRestAdapter",
     "BrokerApiError",
@@ -81,15 +89,19 @@ __all__ = [
     "as_decimal",
     "as_iso_ts",
     "build_refresh",
+    "decode_uuid_tag",
+    "encode_order_tag",
     "from_plain",
     "get_logger",
     "load_fixture",
     "log_call_summary",
     "non_negative_decimal",
+    "normalize_order_status",
     "project_record",
     "record_fixture",
     "redact_headers",
     "redact_url",
+    "tag_matches_client_order_id",
     "to_plain",
     "to_rust_bar",
     "to_rust_cancel_request",

@@ -9,6 +9,7 @@ provides deterministic offline simulation.
 from __future__ import annotations
 
 from tantra_adapters._compat import VYAAPAAR_AVAILABLE
+from tantra_adapters.common.idempotency import AmbiguousOrderError
 from tantra_adapters.common.models import (
     Bar,
     Margin,
@@ -30,6 +31,7 @@ __version__ = "0.1.0"
 __all__ = [
     "BROKER_ADAPTERS",
     "VYAAPAAR_AVAILABLE",
+    "AmbiguousOrderError",
     "Bar",
     "Margin",
     "Order",

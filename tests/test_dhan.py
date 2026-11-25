@@ -77,6 +77,7 @@ def test_place_order_returns_pending_with_broker_order_id() -> None:
             side=OrderSide.SELL,
             quantity="25",
             order_type=OrderType.MARKET,
+            client_order_id="01234567-89ab-4cde-8123-456789abcdef",
         )
     )
     assert order.order_id == "DHAN-4242"

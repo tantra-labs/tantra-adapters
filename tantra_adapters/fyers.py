@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from tantra_adapters.common.base import BaseRestAdapter
+from tantra_adapters.common.idempotency import encode_order_tag, normalize_order_status
 from tantra_adapters.common.models import (
     Bar,
     Margin,
@@ -44,8 +45,6 @@ class FyersAdapter(BaseRestAdapter):
         return {"Authorization": f"{self.credentials.access_token}"}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        # Fyers data socket subscribes by broker symbol code; the canonical
-        # string is used for offline mock parity.
         return list(instruments)
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
@@ -79,18 +78,13 @@ class FyersAdapter(BaseRestAdapter):
         return headers
 
     def get_quote(self, instrument: str) -> Quote:
-        body = self._post("/quotes", {"symbols": instrument})
+        body = self._post("/quotes", {"symbols": instrument}, idempotent=True)
         data = body.get("d", {})
         last = as_decimal(data.get("ltp", 0))
         return Quote(instrument=instrument, last_price=last)
 
     def get_bars(self, instrument: str, interval: str = "1D", days: int = 100) -> list[Bar]:
-        """Fetch historical OHLCV candles from Fyers' history API.
-
-        ``interval`` maps to Fyers resolution codes (``1|5|15|30|60|D``) and
-        ``days`` bounds the inclusive from/to date range. Exact ``Decimal``
-        OHLCV is parsed into canonical :class:`Bar` records.
-        """
+        """Fetch historical OHLCV candles from Fyers' history API."""
         from_date, to_date = self._bars_range(days)
         body = self._post(
             "/history",
@@ -102,6 +96,7 @@ class FyersAdapter(BaseRestAdapter):
                 "range_to": to_date,
                 "cont_flag": "1",
             },
+            idempotent=True,
         )
         bars: list[Bar] = []
         for candle in body.get("data", {}).get("candles", []):
@@ -126,6 +121,7 @@ class FyersAdapter(BaseRestAdapter):
         return bars[-days:] if days else bars
 
     def place_order(self, request: OrderRequest) -> Order:
+        wire_tag = encode_order_tag(request, max_len=30, alphanumeric_only=True)
         order_type = {
             OrderType.LIMIT: "1",
             OrderType.MARKET: "2",
@@ -141,8 +137,14 @@ class FyersAdapter(BaseRestAdapter):
             "limitPrice": str(request.limit_price or 0),
             "stopPrice": str(request.trigger_price or 0),
             "validity": "DAY",
+            "orderTag": wire_tag,
         }
-        body = self._post("/orders", payload)
+        body = self._place_order_post(
+            "/orders",
+            payload,
+            client_order_id=request.client_order_id or wire_tag,
+            tag=wire_tag,
+        )
         order_id = (body.get("data") or {}).get("id")
         if order_id is None:
             raise ValueError(f"order submission failed: {body!r}")
@@ -154,8 +156,40 @@ class FyersAdapter(BaseRestAdapter):
             filled_quantity=Decimal(0),
             price=request.limit_price,
             status=OrderStatus.PENDING,
-            meta=client_order_id_meta(request),
+            meta=client_order_id_meta(request, tag=wire_tag),
         )
+
+    def get_orders(self) -> list[Order]:
+        body = self._get("/orders")
+        raw_items = body.get("orderBook")
+        if raw_items is None:
+            raw_items = body.get("data", [])
+        orders: list[Order] = []
+        for item in raw_items or []:
+            if not isinstance(item, dict):
+                continue
+            price_raw = item.get("tradedPrice") or item.get("limitPrice") or item.get("price")
+            price = as_decimal(price_raw) if price_raw not in (None, "", 0, "0") else None
+            meta: dict[str, object] = {}
+            tag_val = item.get("orderTag") or item.get("tag")
+            if tag_val is not None:
+                meta["tag"] = str(tag_val)
+            raw_side = item.get("side")
+            side = OrderSide.SELL if raw_side in (-1, "-1", "SELL", "sell") else OrderSide.BUY
+            orders.append(
+                Order(
+                    order_id=str(item.get("id", item.get("order_id", ""))),
+                    instrument=str(item.get("symbol", "")),
+                    side=side,
+                    quantity=as_decimal(item.get("qty") or item.get("quantity") or 0),
+                    filled_quantity=as_decimal(item.get("filledQty", 0)),
+                    price=price,
+                    status=normalize_order_status(item.get("status")),
+                    message=str(item["message"]) if item.get("message") else None,
+                    meta=meta,
+                )
+            )
+        return orders
 
     def cancel_order(self, order_id: str) -> Order:
         body = self._delete(f"/orders/{order_id}")

@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from tantra_adapters.common.base import BaseRestAdapter
+from tantra_adapters.common.idempotency import encode_order_tag, normalize_order_status
 from tantra_adapters.common.models import (
     Bar,
     Margin,
@@ -49,8 +50,6 @@ class AngelOneAdapter(BaseRestAdapter):
         return {"Authorization": f"Bearer {self.credentials.access_token}"}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        # SmartStream subscribes by numeric token; the canonical symbol is
-        # used for offline mock parity.
         return list(instruments)
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
@@ -98,12 +97,7 @@ class AngelOneAdapter(BaseRestAdapter):
         return Quote(instrument=instrument, last_price=ltp)
 
     def get_bars(self, instrument: str, interval: str = "ONE_DAY", days: int = 100) -> list[Bar]:
-        """Fetch historical OHLCV candles from Angel One's historical endpoint.
-
-        ``interval`` maps to SmartAPI's ``ONE_MINUTE``..``ONE_DAY`` codes and
-        ``days`` bounds the inclusive from/to date range. Exact ``Decimal``
-        OHLCV is parsed into canonical :class:`Bar` records.
-        """
+        """Fetch historical OHLCV candles from Angel One's historical endpoint."""
         exchange, symbol = self._split_instrument(instrument)
         from_date, to_date = self._bars_range(days)
         body = self._get(
@@ -137,6 +131,7 @@ class AngelOneAdapter(BaseRestAdapter):
         return bars[-days:] if days else bars
 
     def place_order(self, request: OrderRequest) -> Order:
+        wire_tag = encode_order_tag(request, max_len=20, alphanumeric_only=True)
         exchange, symbol = self._split_instrument(request.instrument)
         order_type = {
             OrderType.LIMIT: "LIMIT",
@@ -155,8 +150,14 @@ class AngelOneAdapter(BaseRestAdapter):
             "quantity": str(request.quantity),
             "price": str(request.limit_price or 0),
             "triggerprice": str(request.trigger_price or 0),
+            "ordertag": wire_tag,
         }
-        body = self._post("/rest/secure/angelbroking/order/v1/placeOrder", payload)
+        body = self._place_order_post(
+            "/rest/secure/angelbroking/order/v1/placeOrder",
+            payload,
+            client_order_id=request.client_order_id or wire_tag,
+            tag=wire_tag,
+        )
         order_id = (body.get("data") or {}).get("orderid")
         if order_id is None:
             raise ValueError(f"order submission failed: {body!r}")
@@ -168,8 +169,40 @@ class AngelOneAdapter(BaseRestAdapter):
             filled_quantity=Decimal(0),
             price=request.limit_price,
             status=OrderStatus.PENDING,
-            meta=client_order_id_meta(request),
+            meta=client_order_id_meta(request, tag=wire_tag),
         )
+
+    def get_orders(self) -> list[Order]:
+        body = self._get("/rest/secure/angelbroking/order/v1/getOrderBook")
+        orders: list[Order] = []
+        for item in body.get("data") or []:
+            if not isinstance(item, dict):
+                continue
+            price_raw = item.get("averageprice") or item.get("price")
+            price = as_decimal(price_raw) if price_raw not in (None, "", 0, "0") else None
+            meta: dict[str, object] = {}
+            tag_val = item.get("ordertag") or item.get("tag")
+            if tag_val is not None:
+                meta["tag"] = str(tag_val)
+            side = (
+                OrderSide.BUY
+                if str(item.get("transactiontype", "BUY")).upper() == "BUY"
+                else OrderSide.SELL
+            )
+            orders.append(
+                Order(
+                    order_id=str(item.get("orderid", "")),
+                    instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
+                    side=side,
+                    quantity=as_decimal(item.get("quantity", 0)),
+                    filled_quantity=as_decimal(item.get("filledshares", 0)),
+                    price=price,
+                    status=normalize_order_status(item.get("orderstatus") or item.get("status")),
+                    message=str(item["text"]) if item.get("text") else None,
+                    meta=meta,
+                )
+            )
+        return orders
 
     def cancel_order(self, order_id: str) -> Order:
         body = self._post(

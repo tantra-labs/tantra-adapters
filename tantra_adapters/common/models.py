@@ -199,13 +199,22 @@ class Margin:
         object.__setattr__(self, "total", non_negative_decimal(self.total, "total"))
 
 
-def client_order_id_meta(request: OrderRequest) -> dict[str, object]:
+def client_order_id_meta(
+    request: OrderRequest,
+    *,
+    tag: str | None = None,
+) -> dict[str, object]:
     """The idempotency metadata echoed on a placed :class:`Order`.
 
     The canonical ``client_order_id`` idempotency convention: every adapter
-    echoes the request's correlation id onto the acknowledged ``Order.meta``
-    so callers can dedupe a retried placement against the broker ack.
+    echoes the request's correlation id (and resolved wire ``tag`` when sent)
+    onto the acknowledged ``Order.meta`` so callers can dedupe/reconcile.
     """
-    if request.client_order_id is None:
-        return {}
-    return {"client_order_id": request.client_order_id}
+    meta: dict[str, object] = {}
+    if request.client_order_id is not None:
+        meta["client_order_id"] = request.client_order_id
+    if tag is not None:
+        meta["tag"] = tag
+    elif request.tag is not None:
+        meta["tag"] = request.tag
+    return meta

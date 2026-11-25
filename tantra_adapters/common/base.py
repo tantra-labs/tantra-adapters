@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
+import urllib.error
 from collections.abc import Callable
 from datetime import date, timedelta
 from typing import Any
 
 from tantra_adapters.common.auth import SessionState
 from tantra_adapters.common.config import BrokerCredentials
+from tantra_adapters.common.idempotency import AmbiguousOrderError, tag_matches_client_order_id
 from tantra_adapters.common.logging import log_call_summary
-from tantra_adapters.common.models import Tick
+from tantra_adapters.common.models import Order, OrderRequest, Tick
 from tantra_adapters.common.protocols import HttpTransport, TickCallback, WebSocketTransport
 from tantra_adapters.common.transport import PooledHttpTransport, RetryTransport
+
+_AMBIGUOUS_TRANSPORT_ERRORS = (
+    OSError,
+    http.client.HTTPException,
+    urllib.error.URLError,
+    TimeoutError,
+)
+_AMBIGUOUS_HTTP_STATUSES = frozenset({502, 504})
 
 
 class BaseRestAdapter:
@@ -23,9 +34,9 @@ class BaseRestAdapter:
     production uses :class:`PooledHttpTransport` (keep-alive connection
     reuse), tests inject :class:`MockTransport` with canned payloads. Every
     call runs through :meth:`_request`, which applies 429 backoff/retry (via
-    :class:`RetryTransport`), optional ``401 -> refresh -> retry`` and
-    refresh-before-expiry (via :class:`SessionState` + ``token_refresh``),
-    and emits one redacted call-summary log record per request.
+    :class:`RetryTransport` when ``idempotent=True``), optional
+    ``401 -> refresh -> retry`` (only when ``idempotent=True``; non-idempotent
+    ``POST`` orders never replay), and emits one redacted call-summary log record.
     """
 
     default_base_url = "https://api.example.invalid"
@@ -71,12 +82,7 @@ class BaseRestAdapter:
         self.token_refresh: Callable[[], None] | None = token_refresh
 
     def _bars_range(self, days: int) -> tuple[str, str]:
-        """Inclusive ``(from_date, to_date)`` ISO strings covering ``days``.
-
-        The ``days`` window ends at :attr:`bars_end_date` (exclusive), so a
-        ``days=30`` request spans ``[end-30, end)`` — the same calendar-day
-        semantics as the broker APIs.
-        """
+        """Inclusive ``(from_date, to_date)`` ISO strings covering ``days``."""
         end = self.bars_end_date
         start = end - timedelta(days=max(days, 1))
         return start.isoformat(), end.isoformat()
@@ -95,14 +101,7 @@ class BaseRestAdapter:
         return list(instruments)
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
-        """Parse one WebSocket frame into canonical :class:`Tick` records.
-
-        Subclasses translate the broker's wire tick JSON into canonical ticks;
-        the default implementation expects a JSON object of the form
-        ``{"instrument": {"last_price": ..., "volume": ..., ...}}`` keyed by
-        the canonical instrument string (mirrors the Zerodha quote-stream
-        shape).
-        """
+        """Parse one WebSocket frame into canonical :class:`Tick` records."""
         del instruments
         try:
             payload = json.loads(frame)
@@ -130,13 +129,7 @@ class BaseRestAdapter:
         instruments: list[str],
         callback: TickCallback,
     ) -> None:
-        """Stream ticks for ``instruments`` until the socket closes.
-
-        Connects to :meth:`_ws_url` with :meth:`_ws_headers`, subscribes the
-        instrument channels, and dispatches every parsed canonical :class:`Tick`
-        to ``callback``. The loop ends when the transport raises
-        ``ConnectionError`` (closed/reconnect).
-        """
+        """Stream ticks for ``instruments`` until the socket closes."""
         if self.ws_transport is None:
             raise NotImplementedError(
                 f"{type(self).__name__} requires an injected ws_transport (or a broker ws impl)"
@@ -201,13 +194,16 @@ class BaseRestAdapter:
         path: str,
         params: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
+        *,
+        idempotent: bool = True,
     ) -> Any:
-        """Perform one adapter call: refresh, transport, 401-retry, log, validate.
+        """Perform one adapter call: refresh, transport, 401 handling, log, validate.
 
-        - Refreshes the access token *before* the request when the broker's
-          ``SessionState`` has expired (refresh-before-401).
-        - Retries exactly once on ``401`` with freshly built headers (the
-          token may have been rotated server-side).
+        - Refreshes the access token *before* the request when ``SessionState``
+          has expired (safe for all methods because nothing was sent yet).
+        - On ``401`` with ``token_refresh`` configured, refreshes the token.
+          Only retries automatically when ``idempotent=True``; non-idempotent
+          requests (such as ``POST`` order placement) are never replayed.
         - Emits a single redacted call-summary record (see ``common/logging``).
         """
         if (
@@ -218,15 +214,21 @@ class BaseRestAdapter:
             self.token_refresh()
         url = f"{self.base_url}{path}"
         started = time.monotonic()
+        req_headers = self._headers()
         try:
             status, body = self.transport.request(
-                method, url, headers=self._headers(), params=params, payload=payload
+                method,
+                url,
+                headers=req_headers,
+                params=params,
+                payload=payload,
+                idempotent=idempotent,
             )
         except BrokerApiError as exc:
             self._log_call(
                 method,
                 url,
-                self._headers(),
+                req_headers,
                 exc.status,
                 time.monotonic() - started,
                 self._attempts(),
@@ -235,12 +237,18 @@ class BaseRestAdapter:
         attempts = self._attempts()
         if status == 401 and self.token_refresh is not None:
             self.token_refresh()
-            headers = self._headers()
-            status, body = self.transport.request(
-                method, url, headers=headers, params=params, payload=payload
-            )
-            attempts += self._attempts()
-        self._log_call(method, url, self._headers(), status, time.monotonic() - started, attempts)
+            if idempotent:
+                req_headers = self._headers()
+                status, body = self.transport.request(
+                    method,
+                    url,
+                    headers=req_headers,
+                    params=params,
+                    payload=payload,
+                    idempotent=True,
+                )
+                attempts += self._attempts()
+        self._log_call(method, url, req_headers, status, time.monotonic() - started, attempts)
         self._raise_for_status(status, body)
         return body
 
@@ -249,13 +257,78 @@ class BaseRestAdapter:
         return int(getattr(self.transport, "last_request_attempts", 1))
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        return self._request("GET", path, params=params)
+        return self._request("GET", path, params=params, idempotent=True)
 
-    def _post(self, path: str, payload: dict[str, Any]) -> Any:
-        return self._request("POST", path, payload=payload)
+    def _post(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        idempotent: bool = False,
+    ) -> Any:
+        return self._request("POST", path, payload=payload, idempotent=idempotent)
+
+    def _place_order_post(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        client_order_id: str,
+        tag: str,
+    ) -> Any:
+        """Send an order-placement POST with strict non-retry and typed ambiguity."""
+        url = f"{self.base_url}{path}"
+        started = time.monotonic()
+        try:
+            return self._request("POST", path, payload=payload, idempotent=False)
+        except _AMBIGUOUS_TRANSPORT_ERRORS as exc:
+            self._log_call(
+                "POST",
+                url,
+                self._headers(),
+                0,
+                time.monotonic() - started,
+                self._attempts(),
+            )
+            raise AmbiguousOrderError(
+                client_order_id=client_order_id,
+                tag=tag,
+                cause=exc,
+            ) from exc
+        except BrokerApiError as exc:
+            if exc.status in _AMBIGUOUS_HTTP_STATUSES:
+                raise AmbiguousOrderError(
+                    client_order_id=client_order_id,
+                    tag=tag,
+                    message=f"HTTP {exc.status}",
+                    cause=exc,
+                ) from exc
+            raise
 
     def _delete(self, path: str) -> Any:
-        return self._request("DELETE", path)
+        return self._request("DELETE", path, idempotent=True)
+
+    def get_orders(self) -> list[Order]:
+        """Fetch today's order book from the broker (override per adapter)."""
+        raise NotImplementedError(f"{type(self).__name__} does not implement get_orders()")
+
+    def find_order_by_client_id(self, client_order_id: str) -> Order | None:
+        """Locate an order in the broker's order book matching ``client_order_id``."""
+        for order in self.get_orders():
+            raw_cid = order.meta.get("client_order_id")
+            if isinstance(raw_cid, str) and raw_cid == client_order_id:
+                return order
+            raw_tag = order.meta.get("tag")
+            if isinstance(raw_tag, str) and tag_matches_client_order_id(raw_tag, client_order_id):
+                return order
+        return None
+
+    def reconcile_order(self, request: OrderRequest) -> Order | None:
+        """Reconcile an ambiguous order submission via broker order-book lookup."""
+        lookup_key = (request.client_order_id or request.tag or "").strip()
+        if not lookup_key:
+            raise ValueError("reconcile_order requires client_order_id or tag")
+        return self.find_order_by_client_id(lookup_key)
 
     @staticmethod
     def _raise_for_status(status: int, body: Any) -> None:

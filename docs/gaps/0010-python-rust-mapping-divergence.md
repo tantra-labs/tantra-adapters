@@ -29,4 +29,4 @@ A strategy tested on Python adapters or paper and then run through the Rust exec
 
 - Root gap 0017 (broker integration consolidation); `tantra-exec` mapping tables are canonical.
 - Root plan 0019 P2.4 (shared helpers) does not cover the mapping tables.
-- [0008](0008-order-idempotency-and-replay.md), [0012](0012-instrument-resolution-and-tokens.md).
+- [0008 (closed)](README.md#closed-gaps), [0012](0012-instrument-resolution-and-tokens.md).

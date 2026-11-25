@@ -11,6 +11,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from tantra_adapters.common.base import BaseRestAdapter
+from tantra_adapters.common.idempotency import encode_order_tag, normalize_order_status
 from tantra_adapters.common.models import (
     Bar,
     Margin,
@@ -50,8 +51,6 @@ class ZerodhaAdapter(BaseRestAdapter):
         }
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        # Kite ticker keys on the instrument token; use the canonical string
-        # when no broker token is available (offline mock parity).
         return list(instruments)
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
@@ -111,8 +110,6 @@ class ZerodhaAdapter(BaseRestAdapter):
 
     def get_bars(self, instrument: str, interval: str = "day", days: int = 100) -> list[Bar]:
         _exchange, symbol = self._split_instrument(instrument)
-        # Kite bars are keyed by instrument token; use symbol as the lookup key
-        # (production callers pass the numeric instrument_token directly).
         body = self._get(f"/instruments/historical/{symbol}/{interval}")
         bars: list[Bar] = []
         for candle in body.get("data", {}).get("candles", []):
@@ -133,6 +130,7 @@ class ZerodhaAdapter(BaseRestAdapter):
         return bars[-days:] if days else bars
 
     def place_order(self, request: OrderRequest) -> Order:
+        wire_tag = encode_order_tag(request, max_len=20, alphanumeric_only=True)
         exchange, symbol = self._split_instrument(request.instrument)
         order_type = {
             OrderType.LIMIT: "LIMIT",
@@ -149,6 +147,7 @@ class ZerodhaAdapter(BaseRestAdapter):
             "product": "CNC" if request.product_type.value == "delivery" else "MIS",
             "validity": "DAY" if request.time_in_force is TimeInForce.DAY else "IOC",
             "variety": "regular",
+            "tag": wire_tag,
         }
         if request.limit_price is not None:
             payload["price"] = str(request.limit_price)
@@ -156,7 +155,12 @@ class ZerodhaAdapter(BaseRestAdapter):
             payload["price"] = "0"
         if request.trigger_price is not None:
             payload["trigger_price"] = str(request.trigger_price)
-        body = self._post("/orders/regular", payload)
+        body = self._place_order_post(
+            "/orders/regular",
+            payload,
+            client_order_id=request.client_order_id or wire_tag,
+            tag=wire_tag,
+        )
         order_id = body.get("data", {}).get("order_id")
         if order_id is None:
             raise ValueError(f"order submission failed: {body!r}")
@@ -168,8 +172,39 @@ class ZerodhaAdapter(BaseRestAdapter):
             filled_quantity=Decimal(0),
             price=request.limit_price,
             status=OrderStatus.PENDING,
-            meta=client_order_id_meta(request),
+            meta=client_order_id_meta(request, tag=wire_tag),
         )
+
+    def get_orders(self) -> list[Order]:
+        body = self._get("/orders")
+        orders: list[Order] = []
+        for item in body.get("data", []):
+            if not isinstance(item, dict):
+                continue
+            price_raw = item.get("average_price") or item.get("price")
+            price = as_decimal(price_raw) if price_raw not in (None, "", 0, "0") else None
+            meta: dict[str, object] = {}
+            if item.get("tag") is not None:
+                meta["tag"] = str(item["tag"])
+            side = (
+                OrderSide.BUY
+                if str(item.get("transaction_type", "BUY")).upper() == "BUY"
+                else OrderSide.SELL
+            )
+            orders.append(
+                Order(
+                    order_id=str(item.get("order_id", "")),
+                    instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
+                    side=side,
+                    quantity=as_decimal(item.get("quantity", 0)),
+                    filled_quantity=as_decimal(item.get("filled_quantity", 0)),
+                    price=price,
+                    status=normalize_order_status(item.get("status")),
+                    message=str(item["status_message"]) if item.get("status_message") else None,
+                    meta=meta,
+                )
+            )
+        return orders
 
     def cancel_order(self, order_id: str) -> Order:
         body = self._delete(f"/orders/regular/{order_id}")
