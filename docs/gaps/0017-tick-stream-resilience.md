@@ -25,6 +25,6 @@ Closed gap 0004 delivered a mock-verified shape only; the claim "streaming suppo
 
 ## Related
 
-- Root gap 0017 (broker integration consolidation; one Kite WS client); `tantra-market/docs/gaps/0010-ws-client-resilience-and-token-logging.md`.
+- Root gap 0017 (broker integration consolidation; one Kite WS client); `tantra-market/docs/gaps/README.md#closed-gaps` (`0010`, closed 2026-11-25).
 - Root plan 0019 P2.4 (shared `_subscribe_channels`) only partly.
 - [0012](0012-instrument-resolution-and-tokens.md) (numeric tokens).
