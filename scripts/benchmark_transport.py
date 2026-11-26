@@ -72,15 +72,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, message: str, *args: Any) -> None:
-        del message, args  # keep benchmark output clean
+    def log_message(self, format: str, *args: Any) -> None:
+        del format, args  # keep benchmark output clean
 
 
 def _start_server() -> tuple[ThreadingHTTPServer, str]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    _host, port = server.server_address
-    return server, f"http://127.0.0.1:{port}"
+    return server, f"http://127.0.0.1:{server.server_port}"
 
 
 def _benchmark_requests(base: str, transport: Any, n: int) -> dict[str, float]:
@@ -105,11 +104,11 @@ def _benchmark_requests(base: str, transport: Any, n: int) -> dict[str, float]:
     }
 
 
-def _benchmark_parse_tick_frames(adapter: object, cases: int) -> float:
+def _benchmark_parse_tick_frames(adapter: ZerodhaAdapter, cases: int) -> float:
     started = time.perf_counter()
     ticks = 0
     for _ in range(cases):
-        ticks += len(adapter._parse_tick_frame(FRAME, [INSTRUMENT]))  # type: ignore[attr-defined]
+        ticks += len(adapter._parse_tick_frame(FRAME, [INSTRUMENT]))  # type: ignore[reportPrivateUsage]
     elapsed = time.perf_counter() - started
     return ticks / elapsed
 

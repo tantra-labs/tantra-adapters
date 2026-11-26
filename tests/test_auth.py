@@ -81,6 +81,7 @@ def test_zerodha_login_full_flow() -> None:
     assert not state.is_expired(unix_time=59)
     # The checksum payload must be sha256(api_key + request_token + api_secret).
     placed = transport.history[-1][2]
+    assert placed is not None
     assert placed["request_token"] == "RT-1"
     assert placed["checksum"]  # non-empty
 

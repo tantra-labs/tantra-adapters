@@ -23,7 +23,7 @@ def test_market_buy_fills_immediately() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -38,9 +38,9 @@ def test_limit_buy_fills_only_when_quote_crosses() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.LIMIT,
-            limit_price="2450.00",
+            limit_price=Decimal("2450.00"),
         )
     )
     assert stale.status is OrderStatus.OPEN
@@ -49,9 +49,9 @@ def test_limit_buy_fills_only_when_quote_crosses() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.LIMIT,
-            limit_price="2460.00",
+            limit_price=Decimal("2460.00"),
         )
     )
     assert fillable.status is OrderStatus.COMPLETE
@@ -64,9 +64,9 @@ def test_cancel_open_order() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.LIMIT,
-            limit_price="2400.00",
+            limit_price=Decimal("2400.00"),
         )
     )
     cancelled = broker.cancel_order(order.order_id)
@@ -79,7 +79,7 @@ def test_partial_fill_fraction() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -93,7 +93,7 @@ def test_positions_net_buy_sell() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -101,7 +101,7 @@ def test_positions_net_buy_sell() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.SELL,
-            quantity="4",
+            quantity=Decimal("4"),
             order_type=OrderType.MARKET,
         )
     )
@@ -123,7 +123,7 @@ def test_rejects_unknown_instrument() -> None:
         OrderRequest(
             instrument="NSE:MISSING",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -139,7 +139,7 @@ def test_market_buy_fills_against_ask_depth_with_partial_fill() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -157,7 +157,7 @@ def test_market_sell_fills_against_bid_depth() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.SELL,
-            quantity="5",
+            quantity=Decimal("5"),
             order_type=OrderType.MARKET,
         )
     )
@@ -174,7 +174,7 @@ def test_market_buy_slippage_widens_fill_price() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -190,7 +190,7 @@ def test_market_sell_slippage_narrows_fill_price() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.SELL,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -203,7 +203,7 @@ def test_latency_recorded_on_order_meta() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -220,7 +220,7 @@ def test_seeded_rejection_is_deterministic() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -238,7 +238,7 @@ def test_seeded_rejection_is_deterministic() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -255,7 +255,7 @@ def test_zero_reject_rate_never_rejects() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )

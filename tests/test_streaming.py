@@ -8,6 +8,7 @@ from decimal import Decimal
 import pytest
 
 from tantra_adapters.angelone import AngelOneAdapter
+from tantra_adapters.common import BaseRestAdapter
 from tantra_adapters.common.models import Tick
 from tantra_adapters.common.transport import MockWebSocketTransport
 from tantra_adapters.dhan import DhanAdapter
@@ -20,7 +21,9 @@ from tantra_adapters.zerodha import ZerodhaAdapter
 INSTRUMENT = "NSE:RELIANCE-EQ"
 
 
-def collect_tick_callbacks(adapter: object, frames: list[str], instrument: str) -> list[Tick]:
+def collect_tick_callbacks(
+    adapter: BaseRestAdapter, frames: list[str], instrument: str
+) -> list[Tick]:
     """Run an adapter's async streaming loop against an in-memory mock socket."""
 
     async def run() -> list[Tick]:
@@ -31,7 +34,7 @@ def collect_tick_callbacks(adapter: object, frames: list[str], instrument: str) 
         def on_tick(tick: Tick) -> None:
             seen.append(tick)
 
-        await adapter.subscribe_ticks([instrument], on_tick)  # type: ignore[attr-defined]
+        await adapter.subscribe_ticks([instrument], on_tick)
         return seen
 
     return asyncio.run(run())

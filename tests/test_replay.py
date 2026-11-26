@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
 
 from tantra_adapters.common.codec import from_plain, to_plain
 from tantra_adapters.common.models import (
@@ -18,10 +19,19 @@ from tantra_adapters.common.models import (
 
 
 def test_codec_roundtrip_for_models() -> None:
-    for value in [
-        Quote(instrument="NSE:RELIANCE-EQ", last_price="2456.70"),
-        Position("NSE:RELIANCE-EQ", quantity="10", average_price="2456.70", unrealised_pnl="12.34"),
-        Margin(available="100000.00", used="0.00", total="100000.00"),
+    values: list[Quote | Position | Margin | Order | OrderRequest] = [
+        Quote(instrument="NSE:RELIANCE-EQ", last_price=Decimal("2456.70")),
+        Position(
+            "NSE:RELIANCE-EQ",
+            quantity=Decimal("10"),
+            average_price=Decimal("2456.70"),
+            unrealised_pnl=Decimal("12.34"),
+        ),
+        Margin(
+            available=Decimal("100000.00"),
+            used=Decimal("0.00"),
+            total=Decimal("100000.00"),
+        ),
         Order(
             order_id="PAPER-00001",
             instrument="NSE:RELIANCE-EQ",
@@ -34,15 +44,16 @@ def test_codec_roundtrip_for_models() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.SELL,
-            quantity="5",
+            quantity=Decimal("5"),
             order_type=OrderType.LIMIT,
-            limit_price="2500.00",
+            limit_price=Decimal("2500.00"),
         ),
-    ]:
+    ]
+    for value in values:
         assert from_plain(to_plain(value)) == value
 
 
-def test_recording_then_replay_produces_same_results(tmp_path) -> None:
+def test_recording_then_replay_produces_same_results(tmp_path: Path) -> None:
     from tantra_adapters.common.fixtures import load_fixture, record_fixture
     from tantra_adapters.paper import PaperBroker, RecordingAdapter, ReplayingAdapter
 
@@ -55,7 +66,7 @@ def test_recording_then_replay_produces_same_results(tmp_path) -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )
@@ -72,7 +83,7 @@ def test_recording_then_replay_produces_same_results(tmp_path) -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )

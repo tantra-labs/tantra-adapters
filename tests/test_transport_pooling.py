@@ -52,16 +52,15 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, message: str, *args: Any) -> None:
-        del message, args  # keep the test output quiet
+    def log_message(self, format: str, *args: Any) -> None:
+        del format, args  # keep the test output quiet
 
 
 def _start_server() -> tuple[_CountingServer, str]:
     server = _CountingServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    _host, port = server.server_address
-    return server, f"http://127.0.0.1:{port}"
+    return server, f"http://127.0.0.1:{server.server_port}"
 
 
 def test_pooled_transport_reuses_one_connection() -> None:

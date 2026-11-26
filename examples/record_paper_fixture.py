@@ -6,6 +6,7 @@ Run:  python examples/record_paper_fixture.py
 from __future__ import annotations
 
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,7 @@ def main() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
         )
     )

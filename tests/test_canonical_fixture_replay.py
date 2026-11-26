@@ -9,6 +9,7 @@ catches any drift in the contract-mapping surface.
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 
 from tantra_adapters.common.contract import project_record
@@ -28,7 +29,7 @@ def build_session() -> list[dict[str, object]]:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.MARKET,
             client_order_id=CLIENT_ORDER_ID,
         )

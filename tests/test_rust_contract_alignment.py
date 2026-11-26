@@ -45,7 +45,7 @@ CLIENT_ORDER_ID = "3f7c3b2e-9f5a-4c6d-8b1e-2a0f4e5d6c7b"
 def test_tick_ltp_matches_rust_envelope_and_fields() -> None:
     tick = Tick(
         instrument="NSE:RELIANCE-EQ",
-        last_price="2456.70",
+        last_price=Decimal("2456.70"),
         volume=1000,
         ts=datetime(2026, 11, 14, 9, 15, 0, tzinfo=UTC),
     )
@@ -64,10 +64,10 @@ def test_tick_ltp_matches_rust_envelope_and_fields() -> None:
 def test_tick_quote_matches_rust_envelope_and_fields() -> None:
     tick = Tick(
         instrument="NSE:RELIANCE-EQ",
-        last_price="2456.70",
+        last_price=Decimal("2456.70"),
         ts=datetime(2026, 11, 14, 9, 15, 0, tzinfo=UTC),
-        bid="2456.60",
-        ask="2456.80",
+        bid=Decimal("2456.60"),
+        ask=Decimal("2456.80"),
     )
     assert to_rust_tick(tick) == {
         "type": "quote",
@@ -85,11 +85,11 @@ def test_tick_quote_matches_rust_envelope_and_fields() -> None:
 def test_quote_snapshot_maps_to_rust_ltp() -> None:
     quote = Quote(
         instrument="NSE:RELIANCE-EQ",
-        last_price="2456.70",
-        open="2456.70",
-        high="2456.70",
-        low="2456.70",
-        close="2456.70",
+        last_price=Decimal("2456.70"),
+        open=Decimal("2456.70"),
+        high=Decimal("2456.70"),
+        low=Decimal("2456.70"),
+        close=Decimal("2456.70"),
         volume=1000,
     )
     assert to_rust_ltp(quote) == {
@@ -105,8 +105,10 @@ def test_quote_snapshot_maps_to_rust_ltp() -> None:
 
 
 def test_market_data_projections_carry_type_data_envelope() -> None:
-    ltp = to_rust_tick(Tick(instrument="NSE:RELIANCE-EQ", last_price="2456.70", ts=SIM_EPOCH))
-    quote = to_rust_ltp(Quote(instrument="NSE:RELIANCE-EQ", last_price="2456.70"))
+    ltp = to_rust_tick(
+        Tick(instrument="NSE:RELIANCE-EQ", last_price=Decimal("2456.70"), ts=SIM_EPOCH)
+    )
+    quote = to_rust_ltp(Quote(instrument="NSE:RELIANCE-EQ", last_price=Decimal("2456.70")))
     assert set(ltp) == {"type", "data"}
     assert set(quote) == {"type", "data"}
     assert ltp["type"] == "ltp"
@@ -118,10 +120,10 @@ def test_bar_maps_to_canonical_bar_json() -> None:
         instrument="NSE:RELIANCE-EQ",
         interval="1d",
         ts=datetime(2024, 1, 1, tzinfo=UTC),
-        open="2450.00",
-        high="2460.00",
-        low="2449.00",
-        close="2456.70",
+        open=Decimal("2450.00"),
+        high=Decimal("2460.00"),
+        low=Decimal("2449.00"),
+        close=Decimal("2456.70"),
         volume=12345,
     )
     assert to_rust_bar(bar) == {
@@ -143,9 +145,9 @@ def test_order_request_limit_matches_rust_shape() -> None:
     request = OrderRequest(
         instrument="NSE:RELIANCE-EQ",
         side=OrderSide.BUY,
-        quantity="10",
+        quantity=Decimal("10"),
         order_type=OrderType.LIMIT,
-        limit_price="2456.70",
+        limit_price=Decimal("2456.70"),
         client_order_id=CLIENT_ORDER_ID,
         tag="ma-cross",
     )
@@ -166,7 +168,7 @@ def test_order_request_variants_map_rust_order_type_tags() -> None:
     market = OrderRequest(
         instrument="NSE:RELIANCE-EQ",
         side=OrderSide.SELL,
-        quantity="5",
+        quantity=Decimal("5"),
         order_type=OrderType.MARKET,
         client_order_id=CLIENT_ORDER_ID,
     )
@@ -177,9 +179,9 @@ def test_order_request_variants_map_rust_order_type_tags() -> None:
     stop_market = OrderRequest(
         instrument="NSE:RELIANCE-EQ",
         side=OrderSide.BUY,
-        quantity="5",
+        quantity=Decimal("5"),
         order_type=OrderType.STOP_MARKET,
-        trigger_price="2400.00",
+        trigger_price=Decimal("2400.00"),
         client_order_id=CLIENT_ORDER_ID,
     )
     assert to_rust_order_request(stop_market, algo_id="algo-0001")["order_type"] == {
@@ -190,10 +192,10 @@ def test_order_request_variants_map_rust_order_type_tags() -> None:
     stop_limit = OrderRequest(
         instrument="NSE:RELIANCE-EQ",
         side=OrderSide.BUY,
-        quantity="5",
+        quantity=Decimal("5"),
         order_type=OrderType.STOP_LIMIT,
-        trigger_price="2400.00",
-        limit_price="2405.00",
+        trigger_price=Decimal("2400.00"),
+        limit_price=Decimal("2405.00"),
         client_order_id=CLIENT_ORDER_ID,
     )
     assert to_rust_order_request(stop_limit, algo_id="algo-0001")["order_type"] == {
@@ -206,7 +208,7 @@ def test_order_request_requires_client_order_id() -> None:
     request = OrderRequest(
         instrument="NSE:RELIANCE-EQ",
         side=OrderSide.BUY,
-        quantity="10",
+        quantity=Decimal("10"),
         order_type=OrderType.MARKET,
     )
     with pytest.raises(ValueError):
@@ -217,7 +219,7 @@ def test_stop_order_without_trigger_price_raises() -> None:
     request = OrderRequest(
         instrument="NSE:RELIANCE-EQ",
         side=OrderSide.BUY,
-        quantity="5",
+        quantity=Decimal("5"),
         order_type=OrderType.STOP_MARKET,
         client_order_id=CLIENT_ORDER_ID,
     )
@@ -229,9 +231,9 @@ def test_gtd_maps_to_rust_gtc() -> None:
     request = OrderRequest(
         instrument="NSE:RELIANCE-EQ",
         side=OrderSide.BUY,
-        quantity="10",
+        quantity=Decimal("10"),
         order_type=OrderType.LIMIT,
-        limit_price="2456.70",
+        limit_price=Decimal("2456.70"),
         time_in_force=TimeInForce.GTD,
         client_order_id=CLIENT_ORDER_ID,
     )
@@ -301,9 +303,9 @@ def test_every_financial_value_is_a_decimal_string() -> None:
     request = OrderRequest(
         instrument="NSE:RELIANCE-EQ",
         side=OrderSide.BUY,
-        quantity="10",
+        quantity=Decimal("10"),
         order_type=OrderType.LIMIT,
-        limit_price="2456.70",
+        limit_price=Decimal("2456.70"),
         client_order_id=CLIENT_ORDER_ID,
     )
     raw = json.dumps(to_rust_order_request(request, algo_id="algo-0001"))

@@ -3,6 +3,9 @@ client_order_id idempotency, and per-broker margin contract tests."""
 
 from __future__ import annotations
 
+from decimal import Decimal
+from typing import Any
+
 import pytest
 
 from tantra_adapters.common import (
@@ -68,6 +71,7 @@ def test_place_order_echoes_client_order_id_in_meta() -> None:
             "kotak": "POST https://gw-napi.kotaksecurities.com/Orders/1.0/orders/place",
             "iifl": "POST https://tools.iiflsec.com/a/equities/1.0/orders/place",
         }[name]
+        response: tuple[int, dict[str, Any]]
         if name == "dhan":
             response = (200, {"orderId": "DHAN-1"})
         elif name == "angelone":
@@ -78,15 +82,16 @@ def test_place_order_echoes_client_order_id_in_meta() -> None:
             response = (200, {"data": {"orderid": "KT-1"}})
         else:  # zerodha, upstox, iifl
             response = (200, {"data": {"order_id": f"{name.upper()}-1"}})
-        transport.add(*order_path.split(" "), response)
+        method, url = order_path.split(" ", 1)
+        transport.add(method, url, response)
 
         adapter = adapter_type(transport=transport)
         request = OrderRequest(
             instrument=INSTRUMENT,
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.LIMIT,
-            limit_price="2450.00",
+            limit_price=Decimal("2450.00"),
             client_order_id="idem-123",
         )
         order = adapter.place_order(request)

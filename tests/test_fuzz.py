@@ -95,7 +95,7 @@ def test_fuzz_as_iso_ts_only_value_error() -> None:
     for _ in range(CASES):
         value = rng.choice([_random_string(rng), None])
         try:
-            result = as_iso_ts(value)  # type: ignore[arg-type]
+            result = as_iso_ts(value)
         except ValueError:
             continue
         assert result is None or isinstance(result, datetime)
@@ -121,7 +121,7 @@ def test_fuzz_tick_frames_only_expected_escapes_no_float() -> None:
         frame = json.dumps(_random_payload(rng))
         for _name, adapter in FRAME_ADAPTERS:
             try:
-                ticks = adapter._parse_tick_frame(frame, [INSTRUMENT])  # type: ignore[attr-defined]
+                ticks = adapter._parse_tick_frame(frame, [INSTRUMENT])
             except ACCEPTED_EXCEPTIONS:
                 continue
             for tick in ticks:

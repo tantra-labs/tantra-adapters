@@ -76,8 +76,9 @@ def test_adapter_call_emits_one_redacted_summary_record(caplog: pytest.LogCaptur
     assert QUOTE_URL in message
     # The token must never reach the log (message or structured extra).
     assert "super-secret-token-xyz" not in message
-    assert record.call["headers"]["access-token"] == "***REDACTED***"  # type: ignore[attr-defined]
-    assert "super-secret-token-xyz" not in str(record.call)
+    call = vars(record)["call"]
+    assert call["headers"]["access-token"] == "***REDACTED***"
+    assert "super-secret-token-xyz" not in str(call)
 
 
 def test_error_status_logs_at_warning_without_secrets(caplog: pytest.LogCaptureFixture) -> None:

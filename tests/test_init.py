@@ -1,4 +1,4 @@
-def test_tantra_adapters_import():
+def test_tantra_adapters_import() -> None:
     import tantra_adapters
 
     assert tantra_adapters.__version__ == "0.1.0"

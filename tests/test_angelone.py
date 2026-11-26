@@ -121,9 +121,9 @@ def test_place_order_returns_pending_with_broker_order_id() -> None:
         OrderRequest(
             instrument=INSTRUMENT,
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.LIMIT,
-            limit_price="2450.00",
+            limit_price=Decimal("2450.00"),
             client_order_id="01234567-89ab-4cde-8123-456789abcdef",
         )
     )
@@ -168,7 +168,7 @@ def test_place_order_missing_order_id_raises_value_error() -> None:
             OrderRequest(
                 instrument=INSTRUMENT,
                 side=OrderSide.BUY,
-                quantity="10",
+                quantity=Decimal("10"),
                 order_type=OrderType.MARKET,
                 client_order_id="01234567-89ab-4cde-8123-456789abcdef",
             )

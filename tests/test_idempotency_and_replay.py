@@ -8,7 +8,7 @@ import socket
 import threading
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -89,11 +89,11 @@ class _DropFirstPostServer(ThreadingHTTPServer):
 
 class _DropHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server: _DropFirstPostServer
 
     def do_GET(self) -> None:
-        self.server.get_requests += 1
-        if self.server.get_requests == 1:
+        server = cast(_DropFirstPostServer, self.server)
+        server.get_requests += 1
+        if server.get_requests == 1:
             self.connection.close()
             return
         body = json.dumps({"ok": True}).encode("utf-8")
@@ -107,12 +107,13 @@ class _DropHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length:
             self.rfile.read(length)
-        self.server.post_requests += 1
+        server = cast(_DropFirstPostServer, self.server)
+        server.post_requests += 1
         # Simulate broker accepting order then TCP resetting before response headers.
         self.connection.close()
 
-    def log_message(self, message: str, *args: Any) -> None:
-        del message, args
+    def log_message(self, format: str, *args: Any) -> None:
+        del format, args
 
 
 def _start_drop_server() -> tuple[_DropFirstPostServer, str]:

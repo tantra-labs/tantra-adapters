@@ -20,7 +20,7 @@ from tantra_adapters.common.models import (
     client_order_id_meta,
 )
 from tantra_adapters.common.parse import as_decimal
-from tantra_adapters.common.protocols import Adapter
+from tantra_adapters.common.protocols import Adapter, TickCallback
 
 _SEED = Decimal("100.00")
 
@@ -228,6 +228,13 @@ class PaperBroker:
             available=Decimal("100000.00"), used=Decimal("0.00"), total=Decimal("100000.00")
         )
 
+    async def subscribe_ticks(
+        self,
+        instruments: list[str],
+        callback: TickCallback,
+    ) -> None:
+        del instruments, callback
+
     def _apply_fill(
         self, instrument: str, side: OrderSide, quantity: Decimal, price: Decimal
     ) -> None:
@@ -305,6 +312,13 @@ class RecordingAdapter:
         self._sink.append({"call": ("get_margin",), "result": to_plain(result)})
         return result
 
+    async def subscribe_ticks(
+        self,
+        instruments: list[str],
+        callback: TickCallback,
+    ) -> None:
+        await self._inner.subscribe_ticks(instruments, callback)
+
 
 class ReplayingAdapter:
     """Replays a recorded JSONL fixture deterministically."""
@@ -345,3 +359,10 @@ class ReplayingAdapter:
 
     def get_margin(self) -> Margin:
         return self._next(("get_margin",))  # type: ignore[return-value]
+
+    async def subscribe_ticks(
+        self,
+        instruments: list[str],
+        callback: TickCallback,
+    ) -> None:
+        del instruments, callback

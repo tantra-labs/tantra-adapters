@@ -75,7 +75,7 @@ def test_place_order_returns_pending_with_broker_order_id() -> None:
         OrderRequest(
             instrument="NSE:NIFTY50-INDEX",
             side=OrderSide.SELL,
-            quantity="25",
+            quantity=Decimal("25"),
             order_type=OrderType.MARKET,
             client_order_id="01234567-89ab-4cde-8123-456789abcdef",
         )

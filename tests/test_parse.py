@@ -32,6 +32,7 @@ def test_as_iso_ts_parses_and_utc_normalizes() -> None:
     parsed = as_iso_ts("2024-01-02T15:30:00+05:30")
     assert parsed == datetime(2024, 1, 2, 10, 0, tzinfo=UTC)
     naive = as_iso_ts("2024-01-02T15:30:00")
+    assert naive is not None
     assert naive.tzinfo is UTC
 
 

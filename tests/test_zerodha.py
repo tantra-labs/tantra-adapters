@@ -83,9 +83,9 @@ def test_place_order_maps_payload_and_returns_pending() -> None:
         OrderRequest(
             instrument="NSE:RELIANCE-EQ",
             side=OrderSide.BUY,
-            quantity="10",
+            quantity=Decimal("10"),
             order_type=OrderType.LIMIT,
-            limit_price="2450.00",
+            limit_price=Decimal("2450.00"),
             client_order_id="01234567-89ab-4cde-8123-456789abcdef",
         )
     )
