@@ -13,7 +13,6 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | [0010](0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | high | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0011](0011-live-order-gate.md) | Python live order path un-gated | high | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0012](0012-instrument-resolution-and-tokens.md) | Raw broker identifiers leak through the ACL; no instrument master | high | open | [0005](../plans/0005-design-review-2026-11.md) |
-| [0013](0013-missing-data-as-zero.md) | Missing data fabricated as zero (fake prices and margins) | high | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0014](0014-session-expiry-and-refresh.md) | Session expiry hardcoded; unlocked refresh; unofficial login | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0015](0015-credential-redaction.md) | Secrets are plain `str`; no redaction in repr/dump/exceptions | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0016](0016-timestamp-normalisation.md) | Naive datetimes and mixed IST/UTC | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
@@ -32,6 +31,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | 0006 | `PaperBroker` uses a single price; no order-book or partial-fill realism | plan 0002 Phase C — optional `order_book` depth (bid/ask qty caps), `slippage`, `latency_ms` (on `Order.meta`), seeded `reject_rate`/`reject_seed` risk-limit rejection; defaults stay deterministic for CI, `2026-11-13` |
 | 0007 | `configs/` TOML templates: 3 of 7 present, no loader, no parse tests | plan 0002 Phase C — `AdapterConfig.from_toml(path)` (stdlib `tomllib`) + `angelone/upstox/fyers/kotak/iifl.toml` templates + directory-driven `tests/test_config.py` parse suite + credential-sourcing guidance, `2026-11-13` |
 | 0008 | No idempotency token or algo tag on orders; POSTs auto-retry and replay | plan 0005 Phase A — `common/idempotency.py` (`encode_order_tag` matching Rust Base32 golden vectors, `AmbiguousOrderError`), fail-closed `place_order` tag emission across all 7 REST adapters (`tag`/`ordertag`/`correlationId`/`orderTag`), `idempotent=False` non-retry on `PooledHttpTransport`/`RetryTransport`, no 401 replay on non-idempotent POSTs, and `get_orders`/`find_order_by_client_id`/`reconcile_order` order-book lookup (`tests/test_idempotency_and_replay.py`), `2026-11-25` |
+| 0013 | Missing data fabricated as zero (fake prices, margins, cancel acks) | `64cf83f` (2026-12-03) — `common/parse.py` `require*`/`optional*` helpers, `MissingBrokerField`/`InstrumentNotFound`; all 7 brokers: required price/qty/balance/side/id, optional market fields → None, missing containers raise, margin needs both components, `cancel_order` re-fetches the requested order; `Quote/Tick.last_price` positive finite; `Bar.volume` optional and `to_rust_bar` refuses a volume-less bar. Root gap 0012. |
 
 Closed gap docs were removed from `docs/gaps/` on closure per `.agents/rules/gap-tracking.md`
 §4 (the active `docs/gaps/` set holds open gaps only; history records the documents).

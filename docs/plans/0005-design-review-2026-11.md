@@ -30,7 +30,7 @@ Python adapters send no tag/algo id and ignore TIF/product on 5 of 7 brokers; Ru
 | [0010](../gaps/0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | duplication | high |
 | [0011](../gaps/0011-live-order-gate.md) | Python live order path un-gated | design-flaw | high |
 | [0012](../gaps/0012-instrument-resolution-and-tokens.md) | Raw broker identifiers leak through the ACL; no instrument master | design-flaw | high |
-| [0013](../gaps/0013-missing-data-as-zero.md) | Missing data fabricated as zero | design-flaw | high |
+| ~~0013~~ (closed `64cf83f`) | Missing data fabricated as zero | design-flaw | high |
 | [0014](../gaps/0014-session-expiry-and-refresh.md) | Session expiry hardcoded; unlocked refresh; unofficial login | design-flaw | medium |
 | [0015](../gaps/0015-credential-redaction.md) | Secrets are plain `str`; no redaction | design-flaw | medium |
 | [0016](../gaps/0016-timestamp-normalisation.md) | Naive datetimes and mixed IST/UTC | design-flaw | medium |
@@ -46,7 +46,7 @@ Plan-only items (no standalone gap doc):
 ### Phase A — Safe order path (quick, low risk)
 1. Gap 0011: `live=True`/`TANTRA_ALLOW_LIVE_PYTHON_ORDERS=1` gate in `BaseRestAdapter` order wrappers; WARNING banner.
 2. ~~Gap 0008~~ (closed 2026-11-25): `idempotent` flag on transport requests; no resend of `POST` after bytes sent and no 401 replay for orders; `AmbiguousOrderError`; map `client_order_id`/`tag` per broker.
-3. Gap 0013: `require()` helper in `common/parse.py`; remove price/qty/balance `get(..., 0)` defaults; `CancelAck`.
+3. ~~Gap 0013~~ (closed `64cf83f`; cancel re-fetches the order instead of a `CancelAck`): `require()` helper in `common/parse.py`; remove price/qty/balance `get(..., 0)` defaults; `CancelAck`.
 4. Gap 0015: `SecretStr` fields, redacted `SessionState` repr, scrubbed exception details, credential-file permission check.
 5. Gap 0016: single `parse_ts(value, naive_tz=IST)` and `today_ist()` with injected clock.
 

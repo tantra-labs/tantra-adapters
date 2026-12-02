@@ -22,7 +22,7 @@ Order and historical calls would be rejected or hit the wrong contract live. Str
 1. Introduce an `InstrumentResolver` Protocol (canonical `InstrumentId` to broker token/segment), backed by the `tantra-data` instrument catalog; adapters receive it by injection.
 2. One `split_instrument` in `tantra_adapters/common/` (replaces the four copies).
 3. Positions and orders use the same canonical form in both directions.
-4. Unresolvable instruments raise `InstrumentNotFound` (see [0013](0013-missing-data-as-zero.md)).
+4. Unresolvable instruments raise `InstrumentNotFound` (`InstrumentNotFound` exists since closed gap 0013, `64cf83f`).
 
 **Verification**: hypothesis round-trip test canonical to wire to canonical per broker; golden tests for Upstox `NSE_EQ|<ISIN>` and Kite numeric tokens. Gates: `ruff check .`, `mypy --strict`, `pytest -q tests`.
 
