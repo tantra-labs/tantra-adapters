@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import http.client
-import json
 import time
 import urllib.error
 from collections.abc import Callable
@@ -15,6 +14,12 @@ from tantra_adapters.common.config import BrokerCredentials
 from tantra_adapters.common.idempotency import AmbiguousOrderError, tag_matches_client_order_id
 from tantra_adapters.common.logging import log_call_summary
 from tantra_adapters.common.models import Order, OrderRequest, Tick
+from tantra_adapters.common.parse import (
+    MissingBrokerField,
+    json_frame,
+    optional_int,
+    require_decimal,
+)
 from tantra_adapters.common.protocols import HttpTransport, TickCallback, WebSocketTransport
 from tantra_adapters.common.transport import PooledHttpTransport, RetryTransport
 
@@ -87,6 +92,20 @@ class BaseRestAdapter:
         start = end - timedelta(days=max(days, 1))
         return start.isoformat(), end.isoformat()
 
+    def _refetch_order(self, order_id: str, echoed: object = None) -> Order:
+        """Re-read the REQUESTED ``order_id`` from the order book; never fabricate an ``Order``.
+
+        If the broker echoed a different id on cancel, that is a contradiction and raises.
+        """
+        if echoed is not None and str(echoed) != order_id:
+            raise MissingBrokerField(
+                "order_id", f"cancel_order {order_id}: broker echoed {echoed!r}"
+            )
+        for order in self.get_orders():
+            if order.order_id == order_id:
+                return order
+        raise MissingBrokerField("order_id", f"cancel_order {order_id}")
+
     def _ws_url(self) -> str:
         if self.ws_url is None:
             raise NotImplementedError(f"{type(self).__name__} has no tick stream")
@@ -103,12 +122,7 @@ class BaseRestAdapter:
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
         """Parse one WebSocket frame into canonical :class:`Tick` records."""
         del instruments
-        try:
-            payload = json.loads(frame)
-        except (ValueError, TypeError) as exc:
-            raise ValueError(f"invalid tick frame: {frame!r}") from exc
-        if not isinstance(payload, dict):
-            raise ValueError(f"invalid tick frame: {frame!r}")
+        payload = json_frame(frame)
         ticks: list[Tick] = []
         for instrument, data in payload.items():
             if not isinstance(data, dict):
@@ -116,8 +130,8 @@ class BaseRestAdapter:
             ticks.append(
                 Tick(
                     instrument=instrument,
-                    last_price=data.get("last_price", 0),
-                    volume=data.get("volume"),
+                    last_price=require_decimal(data, "last_price", context="tick"),
+                    volume=optional_int(data, "volume"),
                     bid=data.get("bid"),
                     ask=data.get("ask"),
                 )

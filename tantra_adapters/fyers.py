@@ -19,7 +19,18 @@ from tantra_adapters.common.models import (
     Tick,
     client_order_id_meta,
 )
-from tantra_adapters.common.parse import as_decimal, json_frame, parse_broker_ts
+from tantra_adapters.common.parse import (
+    InstrumentNotFound,
+    as_decimal,
+    json_frame,
+    optional_decimal,
+    optional_int_value,
+    parse_broker_ts,
+    require,
+    require_decimal,
+    require_list,
+    require_mapping,
+)
 
 
 def _fyers_resolution(interval: str) -> str:
@@ -79,8 +90,10 @@ class FyersAdapter(BaseRestAdapter):
 
     def get_quote(self, instrument: str) -> Quote:
         body = self._post("/quotes", {"symbols": instrument}, idempotent=True)
-        data = body.get("d", {})
-        last = as_decimal(data.get("ltp", 0))
+        data = body.get("d") if isinstance(body, dict) else None
+        if not isinstance(data, dict) or not data:
+            raise InstrumentNotFound(instrument)
+        last = require_decimal(data, "ltp", context=f"get_quote {instrument}")
         return Quote(instrument=instrument, last_price=last)
 
     def get_bars(self, instrument: str, interval: str = "1D", days: int = 100) -> list[Bar]:
@@ -99,7 +112,10 @@ class FyersAdapter(BaseRestAdapter):
             idempotent=True,
         )
         bars: list[Bar] = []
-        for candle in body.get("data", {}).get("candles", []):
+        bars_ctx = "get_bars"
+        for candle in require_list(
+            require_mapping(body, "data", context=bars_ctx), "candles", context=bars_ctx
+        ):
             if not isinstance(candle, list) or len(candle) < 6:
                 continue
             raw_ts, o, h, low, close, volume, *_ = candle
@@ -115,7 +131,7 @@ class FyersAdapter(BaseRestAdapter):
                     high=as_decimal(h),
                     low=as_decimal(low),
                     close=as_decimal(close),
-                    volume=int(volume),
+                    volume=optional_int_value(volume),
                 )
             )
         return bars[-days:] if days else bars
@@ -161,11 +177,9 @@ class FyersAdapter(BaseRestAdapter):
 
     def get_orders(self) -> list[Order]:
         body = self._get("/orders")
-        raw_items = body.get("orderBook")
-        if raw_items is None:
-            raw_items = body.get("data", [])
+        raw_items = require_list(body, "orderBook", "data", context="get_orders")
         orders: list[Order] = []
-        for item in raw_items or []:
+        for item in raw_items:
             if not isinstance(item, dict):
                 continue
             price_raw = item.get("tradedPrice") or item.get("limitPrice") or item.get("price")
@@ -174,15 +188,21 @@ class FyersAdapter(BaseRestAdapter):
             tag_val = item.get("orderTag") or item.get("tag")
             if tag_val is not None:
                 meta["tag"] = str(tag_val)
-            raw_side = item.get("side")
-            side = OrderSide.SELL if raw_side in (-1, "-1", "SELL", "sell") else OrderSide.BUY
+            context = "get_orders"
+            raw_side = require(item, "side", context=context)
+            if raw_side in (-1, "-1", "SELL", "sell"):
+                side = OrderSide.SELL
+            elif raw_side in (1, "1", "BUY", "buy"):
+                side = OrderSide.BUY
+            else:
+                raise ValueError(f"{context}: unknown side {raw_side!r}")
             orders.append(
                 Order(
-                    order_id=str(item.get("id", item.get("order_id", ""))),
+                    order_id=str(require(item, "id", "order_id", context=context)),
                     instrument=str(item.get("symbol", "")),
                     side=side,
-                    quantity=as_decimal(item.get("qty") or item.get("quantity") or 0),
-                    filled_quantity=as_decimal(item.get("filledQty", 0)),
+                    quantity=require_decimal(item, "qty", "quantity", context=context),
+                    filled_quantity=require_decimal(item, "filledQty", context=context),
                     price=price,
                     status=normalize_order_status(item.get("status")),
                     message=str(item["message"]) if item.get("message") else None,
@@ -192,38 +212,26 @@ class FyersAdapter(BaseRestAdapter):
         return orders
 
     def cancel_order(self, order_id: str) -> Order:
-        body = self._delete(f"/orders/{order_id}")
-        message = None
-        if isinstance(body, dict):
-            message = body.get("message") or body.get("msg")
-        return Order(
-            order_id=order_id,
-            instrument="",
-            side=OrderSide.BUY,
-            quantity=Decimal(0),
-            filled_quantity=Decimal(0),
-            price=None,
-            status=OrderStatus.CANCELLED,
-            message=str(message) if message else None,
-        )
+        self._delete(f"/orders/{order_id}")
+        return self._refetch_order(order_id)
 
     def get_positions(self) -> list[Position]:
         body = self._get("/positions")
         positions: list[Position] = []
-        for item in body.get("netPositions", []):
+        for item in require_list(body, "netPositions", context="get_positions"):
             positions.append(
                 Position(
                     instrument=item.get("symbol", ""),
-                    quantity=as_decimal(item.get("netQty", 0)),
-                    average_price=as_decimal(item.get("netAvg", 0)),
-                    unrealised_pnl=as_decimal(item.get("pl", 0)),
+                    quantity=require_decimal(item, "netQty", context="get_positions"),
+                    average_price=require_decimal(item, "netAvg", context="get_positions"),
+                    unrealised_pnl=optional_decimal(item, "pl"),
                 )
             )
         return positions
 
     def get_margin(self) -> Margin:
         body = self._get("/funds")
-        data = body.get("fund_limit", {})
-        available = as_decimal(data.get("cash", 0))
-        used = as_decimal(data.get("used_margin", 0))
+        data = require_mapping(body, "fund_limit", context="get_margin")
+        available = require_decimal(data, "cash", context="get_margin")
+        used = require_decimal(data, "used_margin", context="get_margin")
         return Margin(available=available, used=used, total=available + used)

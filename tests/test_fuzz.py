@@ -35,7 +35,7 @@ CASES = 300
 INSTRUMENT = "NSE:RELIANCE-EQ"
 
 #: Escapes the fuzzer will accept from a malformed payload.
-ACCEPTED_EXCEPTIONS = (ValueError, TypeError, BrokerApiError)
+ACCEPTED_EXCEPTIONS = (ValueError, TypeError, LookupError, BrokerApiError)
 
 FRAME_ADAPTERS: list[tuple[str, Any]] = [
     ("base", BaseRestAdapter()),

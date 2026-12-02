@@ -85,6 +85,26 @@ def build_transport() -> MockTransport:
         f"{BASE}/portfolio/funds",
         (200, {"data": {"available_margin": "88000.50", "utilised_margin": "5000.00"}}),
     )
+    transport.add(
+        "GET",
+        f"{BASE}/orders",
+        (
+            200,
+            {
+                "data": [
+                    {
+                        "order_id": "IIFL-3333",
+                        "exchange": "NSE",
+                        "tradingsymbol": "X",
+                        "transaction_type": "BUY",
+                        "quantity": "1",
+                        "filled_quantity": "0",
+                        "status": "CANCELLED",
+                    }
+                ]
+            },
+        ),
+    )
     return transport
 
 

@@ -19,7 +19,18 @@ from tantra_adapters.common.models import (
     Tick,
     client_order_id_meta,
 )
-from tantra_adapters.common.parse import as_decimal, json_frame, parse_broker_ts
+from tantra_adapters.common.parse import (
+    InstrumentNotFound,
+    as_decimal,
+    json_frame,
+    optional_decimal,
+    optional_int,
+    parse_broker_ts,
+    require,
+    require_decimal,
+    require_list,
+    require_mapping,
+)
 
 
 def _kotak_interval(interval: str) -> str:
@@ -87,8 +98,11 @@ class KotakAdapter(BaseRestAdapter):
         body = self._get(
             "/marketdata/v1/quote/ltp", params={"exchange": exchange, "tradingsymbol": symbol}
         )
-        data = body.get("data", {})
-        return Quote(instrument=instrument, last_price=as_decimal(data.get("ltp", 0)))
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, dict) or not data:
+            raise InstrumentNotFound(instrument)
+        last = require_decimal(data, "ltp", context=f"get_quote {instrument}")
+        return Quote(instrument=instrument, last_price=last)
 
     def get_bars(self, instrument: str, interval: str = "1D", days: int = 100) -> list[Bar]:
         """Fetch historical OHLCV candles from Kotak's market-data history API."""
@@ -105,7 +119,7 @@ class KotakAdapter(BaseRestAdapter):
             },
         )
         bars: list[Bar] = []
-        for candle in body.get("data", []):
+        for candle in require_list(body, "data", context="get_bars"):
             raw_ts = candle.get("date") or candle.get("timestamp")
             ts = parse_broker_ts(raw_ts) if raw_ts else None
             if ts is None:
@@ -115,11 +129,11 @@ class KotakAdapter(BaseRestAdapter):
                     instrument=instrument,
                     interval=interval,
                     ts=ts,
-                    open=as_decimal(candle.get("open", 0)),
-                    high=as_decimal(candle.get("high", 0)),
-                    low=as_decimal(candle.get("low", 0)),
-                    close=as_decimal(candle.get("close", 0)),
-                    volume=int(candle.get("volume") or 0),
+                    open=require_decimal(candle, "open", context="get_bars"),
+                    high=require_decimal(candle, "high", context="get_bars"),
+                    low=require_decimal(candle, "low", context="get_bars"),
+                    close=require_decimal(candle, "close", context="get_bars"),
+                    volume=optional_int(candle, "volume"),
                 )
             )
         return bars[-days:] if days else bars
@@ -167,7 +181,7 @@ class KotakAdapter(BaseRestAdapter):
     def get_orders(self) -> list[Order]:
         body = self._get("/orders")
         orders: list[Order] = []
-        for item in body.get("data", []):
+        for item in require_list(body, "data", context="get_orders"):
             if not isinstance(item, dict):
                 continue
             price_raw = item.get("averagePrice") or item.get("price")
@@ -175,19 +189,19 @@ class KotakAdapter(BaseRestAdapter):
             meta: dict[str, object] = {}
             if item.get("tag") is not None:
                 meta["tag"] = str(item["tag"])
-            side = (
-                OrderSide.BUY
-                if str(item.get("transactionType", "BUY")).upper() == "BUY"
-                else OrderSide.SELL
-            )
+            context = "get_orders"
+            raw_side = str(require(item, "transactionType", context=context)).upper()
+            if raw_side not in ("BUY", "SELL"):
+                raise ValueError(f"{context}: unknown transactionType {raw_side!r}")
+            side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
             orders.append(
                 Order(
-                    order_id=str(item.get("orderid", item.get("orderId", ""))),
+                    order_id=str(require(item, "orderid", "orderId", context=context)),
                     instrument=f"{item.get('exchange', '')}:{item.get('tradingSymbol', '')}",
                     side=side,
-                    quantity=as_decimal(item.get("quantity", 0)),
-                    filled_quantity=as_decimal(
-                        item.get("filledQty") or item.get("filledQuantity") or 0
+                    quantity=require_decimal(item, "quantity", context=context),
+                    filled_quantity=require_decimal(
+                        item, "filledQty", "filledQuantity", context=context
                     ),
                     price=price,
                     status=normalize_order_status(item.get("status")),
@@ -199,40 +213,28 @@ class KotakAdapter(BaseRestAdapter):
     def cancel_order(self, order_id: str) -> Order:
         body = self._delete(f"/orders/cancel/{order_id}")
         data = body.get("data") if isinstance(body, dict) else None
-        if isinstance(data, dict) and data.get("orderid"):
-            order_id = data["orderid"]
-        status = OrderStatus.CANCELLED
-        if isinstance(data, dict) and data.get("status"):
-            status = _kotak_status(str(data["status"]))
-        return Order(
-            order_id=order_id,
-            instrument="",
-            side=OrderSide.BUY,
-            quantity=Decimal(0),
-            filled_quantity=Decimal(0),
-            price=None,
-            status=status,
-        )
+        echoed = data.get("orderid") if isinstance(data, dict) else None
+        return self._refetch_order(order_id, echoed)
 
     def get_positions(self) -> list[Position]:
         body = self._get("/positions")
         positions: list[Position] = []
-        for item in body.get("data", []):
+        for item in require_list(body, "data", context="get_positions"):
             positions.append(
                 Position(
                     instrument=f"{item.get('exchange', '')}:{item.get('tradingSymbol', '')}",
-                    quantity=as_decimal(item.get("netQuantity", 0)),
-                    average_price=as_decimal(item.get("averagePrice", 0)),
-                    unrealised_pnl=as_decimal(item.get("unrealizedMTOM", 0)),
+                    quantity=require_decimal(item, "netQuantity", context="get_positions"),
+                    average_price=require_decimal(item, "averagePrice", context="get_positions"),
+                    unrealised_pnl=optional_decimal(item, "unrealizedMTOM"),
                 )
             )
         return positions
 
     def get_margin(self) -> Margin:
         body = self._get("/funds/balance")
-        data = body.get("data", {})
-        available = as_decimal(data.get("availableBalance", 0))
-        used = as_decimal(data.get("utilizedBalance", 0))
+        data = require_mapping(body, "data", context="get_margin")
+        available = require_decimal(data, "availableBalance", context="get_margin")
+        used = require_decimal(data, "utilizedBalance", context="get_margin")
         return Margin(available=available, used=used, total=available + used)
 
     @staticmethod
@@ -241,13 +243,3 @@ class KotakAdapter(BaseRestAdapter):
             raise ValueError(f"instrument must be <EXCHANGE>:<SYMBOL>, got {instrument!r}")
         exchange, symbol = instrument.split(":", maxsplit=1)
         return exchange.upper(), symbol
-
-
-def _kotak_status(token: str) -> OrderStatus:
-    """Map a Kotak cancel-response status token to the canonical status."""
-    return {
-        "CANCELLED": OrderStatus.CANCELLED,
-        "REJECTED": OrderStatus.REJECTED,
-        "COMPLETE": OrderStatus.COMPLETE,
-        "OPEN": OrderStatus.OPEN,
-    }.get(token.upper(), OrderStatus.CANCELLED)

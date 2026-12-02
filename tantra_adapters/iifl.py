@@ -19,7 +19,18 @@ from tantra_adapters.common.models import (
     Tick,
     client_order_id_meta,
 )
-from tantra_adapters.common.parse import as_decimal, json_frame, parse_broker_ts
+from tantra_adapters.common.parse import (
+    InstrumentNotFound,
+    as_decimal,
+    json_frame,
+    optional_decimal,
+    optional_int,
+    parse_broker_ts,
+    require,
+    require_decimal,
+    require_list,
+    require_mapping,
+)
 
 
 def _iifl_interval(interval: str) -> str:
@@ -91,11 +102,11 @@ class IIFLAdapter(BaseRestAdapter):
         body = self._get(
             "/marketdata/instruments/quotes", params={"exchange": exchange, "symbol": symbol}
         )
-        data = body.get("data", {})
-        return Quote(
-            instrument=instrument,
-            last_price=as_decimal(data.get("ltp", data.get("LastTradedPrice", 0))),
-        )
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, dict) or not data:
+            raise InstrumentNotFound(instrument)
+        last = require_decimal(data, "ltp", "LastTradedPrice", context=f"get_quote {instrument}")
+        return Quote(instrument=instrument, last_price=last)
 
     def get_bars(self, instrument: str, interval: str = "1d", days: int = 100) -> list[Bar]:
         """Fetch historical OHLCV candles from IIFL's market-data history API."""
@@ -112,7 +123,7 @@ class IIFLAdapter(BaseRestAdapter):
             },
         )
         bars: list[Bar] = []
-        for candle in body.get("data", []):
+        for candle in require_list(body, "data", context="get_bars"):
             raw_ts = candle.get("datetime") or candle.get("date") or candle.get("timestamp")
             ts = parse_broker_ts(raw_ts) if raw_ts else None
             if ts is None:
@@ -122,11 +133,11 @@ class IIFLAdapter(BaseRestAdapter):
                     instrument=instrument,
                     interval=interval,
                     ts=ts,
-                    open=as_decimal(candle.get("open", 0)),
-                    high=as_decimal(candle.get("high", 0)),
-                    low=as_decimal(candle.get("low", 0)),
-                    close=as_decimal(candle.get("close", 0)),
-                    volume=int(candle.get("volume") or 0),
+                    open=require_decimal(candle, "open", context="get_bars"),
+                    high=require_decimal(candle, "high", context="get_bars"),
+                    low=require_decimal(candle, "low", context="get_bars"),
+                    close=require_decimal(candle, "close", context="get_bars"),
+                    volume=optional_int(candle, "volume"),
                 )
             )
         return bars[-days:] if days else bars
@@ -174,7 +185,7 @@ class IIFLAdapter(BaseRestAdapter):
     def get_orders(self) -> list[Order]:
         body = self._get("/orders")
         orders: list[Order] = []
-        for item in body.get("data", []):
+        for item in require_list(body, "data", context="get_orders"):
             if not isinstance(item, dict):
                 continue
             price_raw = item.get("average_price") or item.get("price")
@@ -183,18 +194,18 @@ class IIFLAdapter(BaseRestAdapter):
             tag_val = item.get("orderTag") or item.get("tag")
             if tag_val is not None:
                 meta["tag"] = str(tag_val)
-            side = (
-                OrderSide.BUY
-                if str(item.get("transaction_type", "BUY")).upper() == "BUY"
-                else OrderSide.SELL
-            )
+            context = "get_orders"
+            raw_side = str(require(item, "transaction_type", context=context)).upper()
+            if raw_side not in ("BUY", "SELL"):
+                raise ValueError(f"{context}: unknown transaction_type {raw_side!r}")
+            side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
             orders.append(
                 Order(
-                    order_id=str(item.get("order_id", "")),
+                    order_id=str(require(item, "order_id", context=context)),
                     instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
                     side=side,
-                    quantity=as_decimal(item.get("quantity", 0)),
-                    filled_quantity=as_decimal(item.get("filled_quantity", 0)),
+                    quantity=require_decimal(item, "quantity", context=context),
+                    filled_quantity=require_decimal(item, "filled_quantity", context=context),
                     price=price,
                     status=normalize_order_status(item.get("status")),
                     meta=meta,
@@ -205,37 +216,28 @@ class IIFLAdapter(BaseRestAdapter):
     def cancel_order(self, order_id: str) -> Order:
         body = self._delete(f"/orders/cancel/{order_id}")
         data = body.get("data") if isinstance(body, dict) else None
-        if isinstance(data, dict) and data.get("order_id"):
-            order_id = data["order_id"]
-        return Order(
-            order_id=order_id,
-            instrument="",
-            side=OrderSide.BUY,
-            quantity=Decimal(0),
-            filled_quantity=Decimal(0),
-            price=None,
-            status=OrderStatus.CANCELLED,
-        )
+        echoed = data.get("order_id") if isinstance(data, dict) else None
+        return self._refetch_order(order_id, echoed)
 
     def get_positions(self) -> list[Position]:
         body = self._get("/portfolio/positions")
         positions: list[Position] = []
-        for item in body.get("data", []):
+        for item in require_list(body, "data", context="get_positions"):
             positions.append(
                 Position(
                     instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
-                    quantity=as_decimal(item.get("net_quantity", 0)),
-                    average_price=as_decimal(item.get("average_price", 0)),
-                    unrealised_pnl=as_decimal(item.get("unrealised_mtm", 0)),
+                    quantity=require_decimal(item, "net_quantity", context="get_positions"),
+                    average_price=require_decimal(item, "average_price", context="get_positions"),
+                    unrealised_pnl=optional_decimal(item, "unrealised_mtm"),
                 )
             )
         return positions
 
     def get_margin(self) -> Margin:
         body = self._get("/portfolio/funds")
-        data = body.get("data", {})
-        available = as_decimal(data.get("available_margin", 0))
-        used = as_decimal(data.get("utilised_margin", 0))
+        data = require_mapping(body, "data", context="get_margin")
+        available = require_decimal(data, "available_margin", context="get_margin")
+        used = require_decimal(data, "utilised_margin", context="get_margin")
         return Margin(available=available, used=used, total=available + used)
 
     @staticmethod

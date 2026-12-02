@@ -66,7 +66,10 @@ class Quote:
     timestamp: datetime | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "last_price", non_negative_decimal(self.last_price, "last_price"))
+        last_price = as_decimal(self.last_price)
+        if not last_price.is_finite() or last_price <= 0:
+            raise ValueError(f"last_price must be a positive finite decimal, got {last_price}")
+        object.__setattr__(self, "last_price", last_price)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +83,7 @@ class Bar:
     high: Decimal
     low: Decimal
     close: Decimal
-    volume: int = 0
+    volume: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "open", as_decimal(self.open))
@@ -107,7 +110,10 @@ class Tick:
     ask: Decimal | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "last_price", non_negative_decimal(self.last_price, "last_price"))
+        last_price = as_decimal(self.last_price)
+        if not last_price.is_finite() or last_price <= 0:
+            raise ValueError(f"last_price must be a positive finite decimal, got {last_price}")
+        object.__setattr__(self, "last_price", last_price)
         for field_name in ("change", "bid", "ask"):
             value = getattr(self, field_name)
             if value is not None:

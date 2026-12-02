@@ -138,6 +138,20 @@ def test_bar_maps_to_canonical_bar_json() -> None:
     }
 
 
+def test_bar_without_volume_is_not_sent_as_zero() -> None:
+    bar = Bar(
+        instrument="NSE:NIFTY50-INDEX",
+        interval="1d",
+        ts=datetime(2024, 1, 1, tzinfo=UTC),
+        open=Decimal("21700.00"),
+        high=Decimal("21800.00"),
+        low=Decimal("21650.00"),
+        close=Decimal("21750.00"),
+    )
+    with pytest.raises(ValueError, match="broker sent no volume"):
+        to_rust_bar(bar)
+
+
 # --- Phase B: execution contract (mapping, not live routing) --------------
 
 

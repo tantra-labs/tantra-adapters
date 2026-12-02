@@ -26,7 +26,19 @@ from tantra_adapters.common.models import (
     TimeInForce,
     client_order_id_meta,
 )
-from tantra_adapters.common.parse import as_decimal, as_iso_ts, json_frame
+from tantra_adapters.common.parse import (
+    InstrumentNotFound,
+    as_decimal,
+    as_iso_ts,
+    json_frame,
+    optional_decimal,
+    optional_int,
+    optional_int_value,
+    require,
+    require_decimal,
+    require_list,
+    require_mapping,
+)
 
 
 def _best_quote(levels: object) -> Decimal | None:
@@ -94,17 +106,22 @@ class ZerodhaAdapter(BaseRestAdapter):
 
     def get_quote(self, instrument: str) -> Quote:
         body = self._get("/quote", params={"i": instrument})
-        data = body.get("data", {}).get(instrument, {})
-        last_price = as_decimal(data.get("last_price", 0))
-        ohlc = data.get("ohlc", {}) or {}
+        quotes = body.get("data") if isinstance(body, dict) else None
+        data = quotes.get(instrument) if isinstance(quotes, dict) else None
+        if not isinstance(data, dict) or not data:
+            raise InstrumentNotFound(instrument)
+        context = f"get_quote {instrument}"
+        ohlc = data.get("ohlc")
+        if not isinstance(ohlc, dict):
+            ohlc = {}
         return Quote(
             instrument=instrument,
-            last_price=last_price,
-            open=as_decimal(ohlc.get("open", 0)),
-            high=as_decimal(ohlc.get("high", 0)),
-            low=as_decimal(ohlc.get("low", 0)),
-            close=as_decimal(ohlc.get("close", 0)),
-            volume=int(data.get("volume") or 0),
+            last_price=require_decimal(data, "last_price", context=context),
+            open=optional_decimal(ohlc, "open"),
+            high=optional_decimal(ohlc, "high"),
+            low=optional_decimal(ohlc, "low"),
+            close=optional_decimal(ohlc, "close"),
+            volume=optional_int(data, "volume"),
             timestamp=as_iso_ts(str(data["timestamp"])) if data.get("timestamp") else None,
         )
 
@@ -112,7 +129,10 @@ class ZerodhaAdapter(BaseRestAdapter):
         _exchange, symbol = self._split_instrument(instrument)
         body = self._get(f"/instruments/historical/{symbol}/{interval}")
         bars: list[Bar] = []
-        for candle in body.get("data", {}).get("candles", []):
+        bars_ctx = "get_bars"
+        for candle in require_list(
+            require_mapping(body, "data", context=bars_ctx), "candles", context=bars_ctx
+        ):
             raw_ts, o, h, low, close, volume, *_ = candle
             ts = datetime.fromisoformat(str(raw_ts))
             bars.append(
@@ -124,7 +144,7 @@ class ZerodhaAdapter(BaseRestAdapter):
                     high=as_decimal(h),
                     low=as_decimal(low),
                     close=as_decimal(close),
-                    volume=int(volume),
+                    volume=optional_int_value(volume),
                 )
             )
         return bars[-days:] if days else bars
@@ -178,7 +198,7 @@ class ZerodhaAdapter(BaseRestAdapter):
     def get_orders(self) -> list[Order]:
         body = self._get("/orders")
         orders: list[Order] = []
-        for item in body.get("data", []):
+        for item in require_list(body, "data", context="get_orders"):
             if not isinstance(item, dict):
                 continue
             price_raw = item.get("average_price") or item.get("price")
@@ -186,18 +206,18 @@ class ZerodhaAdapter(BaseRestAdapter):
             meta: dict[str, object] = {}
             if item.get("tag") is not None:
                 meta["tag"] = str(item["tag"])
-            side = (
-                OrderSide.BUY
-                if str(item.get("transaction_type", "BUY")).upper() == "BUY"
-                else OrderSide.SELL
-            )
+            context = "get_orders"
+            raw_side = str(require(item, "transaction_type", context=context)).upper()
+            if raw_side not in ("BUY", "SELL"):
+                raise ValueError(f"{context}: unknown transaction_type {raw_side!r}")
+            side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
             orders.append(
                 Order(
-                    order_id=str(item.get("order_id", "")),
+                    order_id=str(require(item, "order_id", context=context)),
                     instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
                     side=side,
-                    quantity=as_decimal(item.get("quantity", 0)),
-                    filled_quantity=as_decimal(item.get("filled_quantity", 0)),
+                    quantity=require_decimal(item, "quantity", context=context),
+                    filled_quantity=require_decimal(item, "filled_quantity", context=context),
                     price=price,
                     status=normalize_order_status(item.get("status")),
                     message=str(item["status_message"]) if item.get("status_message") else None,
@@ -209,39 +229,41 @@ class ZerodhaAdapter(BaseRestAdapter):
     def cancel_order(self, order_id: str) -> Order:
         body = self._delete(f"/orders/regular/{order_id}")
         data = body.get("data") if isinstance(body, dict) else None
-        if isinstance(data, dict) and data.get("order_id"):
-            order_id = data["order_id"]
-        return Order(
-            order_id=order_id,
-            instrument="",
-            side=OrderSide.BUY,
-            quantity=Decimal(0),
-            filled_quantity=Decimal(0),
-            price=None,
-            status=OrderStatus.CANCELLED,
-        )
+        echoed = data.get("order_id") if isinstance(data, dict) else None
+        return self._refetch_order(order_id, echoed)
 
     def get_positions(self) -> list[Position]:
         body = self._get("/portfolio/positions")
         positions: list[Position] = []
-        for item in body.get("data", {}).get("net", []):
+        positions_ctx = "get_positions"
+        for item in require_list(
+            require_mapping(body, "data", context=positions_ctx), "net", context=positions_ctx
+        ):
+            context = positions_ctx
             positions.append(
                 Position(
                     instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
-                    quantity=as_decimal(item.get("quantity", 0)),
-                    average_price=as_decimal(item.get("average_price", 0)),
-                    unrealised_pnl=as_decimal(item.get("unrealised", 0)),
+                    quantity=require_decimal(item, "quantity", context=context),
+                    average_price=require_decimal(item, "average_price", context=context),
+                    unrealised_pnl=optional_decimal(item, "unrealised"),
                 )
             )
         return positions
 
     def get_margin(self) -> Margin:
         body = self._get("/user/margins")
-        equity = body.get("data", {}).get("equity", {})
-        available = equity.get("net", 0) or equity.get("available", {}).get("cash", 0)
-        used = equity.get("used", {}).get("debits", 0) or 0
-        return Margin(
-            available=as_decimal(available),
-            used=as_decimal(used),
-            total=as_decimal(available) + as_decimal(used),
+        equity = require_mapping(
+            require_mapping(body, "data", context="get_margin"), "equity", context="get_margin"
         )
+        context = "get_margin"
+        available = optional_decimal(equity, "net")
+        if available is None:
+            cash = equity.get("available")
+            available = require_decimal(
+                cash if isinstance(cash, dict) else {}, "cash", context=context
+            )
+        used_block = equity.get("used")
+        used = require_decimal(
+            used_block if isinstance(used_block, dict) else {}, "debits", context=context
+        )
+        return Margin(available=available, used=used, total=available + used)

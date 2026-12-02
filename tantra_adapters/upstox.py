@@ -19,7 +19,18 @@ from tantra_adapters.common.models import (
     Tick,
     client_order_id_meta,
 )
-from tantra_adapters.common.parse import as_decimal, json_frame, parse_broker_ts
+from tantra_adapters.common.parse import (
+    InstrumentNotFound,
+    as_decimal,
+    json_frame,
+    optional_decimal,
+    optional_int_value,
+    parse_broker_ts,
+    require,
+    require_decimal,
+    require_list,
+    require_mapping,
+)
 
 
 def _upstox_interval(interval: str) -> str:
@@ -78,9 +89,12 @@ class UpstoxAdapter(BaseRestAdapter):
 
     def get_quote(self, instrument: str) -> Quote:
         body = self._get("/market-quote/quote", params={"instrument_key": instrument})
-        data = body.get("data", {}).get(instrument, {})
-        last = data.get("last_price", {})
-        return Quote(instrument=instrument, last_price=as_decimal(last))
+        quotes = body.get("data") if isinstance(body, dict) else None
+        data = quotes.get(instrument) if isinstance(quotes, dict) else None
+        if not isinstance(data, dict) or not data:
+            raise InstrumentNotFound(instrument)
+        last = require_decimal(data, "last_price", context=f"get_quote {instrument}")
+        return Quote(instrument=instrument, last_price=last)
 
     def get_bars(self, instrument: str, interval: str = "1day", days: int = 100) -> list[Bar]:
         """Fetch historical OHLCV candles from Upstox's historical-candle API."""
@@ -89,7 +103,10 @@ class UpstoxAdapter(BaseRestAdapter):
             f"/historical-candle/{instrument}/{_upstox_interval(interval)}/{to_date}/{from_date}"
         )
         bars: list[Bar] = []
-        for candle in body.get("data", {}).get("candles", []):
+        bars_ctx = "get_bars"
+        for candle in require_list(
+            require_mapping(body, "data", context=bars_ctx), "candles", context=bars_ctx
+        ):
             if not isinstance(candle, list) or len(candle) < 6:
                 continue
             raw_ts, o, h, low, close, volume, *_ = candle
@@ -105,7 +122,7 @@ class UpstoxAdapter(BaseRestAdapter):
                     high=as_decimal(h),
                     low=as_decimal(low),
                     close=as_decimal(close),
-                    volume=int(volume),
+                    volume=optional_int_value(volume),
                 )
             )
         return bars[-days:] if days else bars
@@ -153,7 +170,7 @@ class UpstoxAdapter(BaseRestAdapter):
     def get_orders(self) -> list[Order]:
         body = self._get("/order/retrieve-all")
         orders: list[Order] = []
-        for item in body.get("data", []):
+        for item in require_list(body, "data", context="get_orders"):
             if not isinstance(item, dict):
                 continue
             price_raw = item.get("average_price") or item.get("price")
@@ -161,19 +178,19 @@ class UpstoxAdapter(BaseRestAdapter):
             meta: dict[str, object] = {}
             if item.get("tag") is not None:
                 meta["tag"] = str(item["tag"])
-            side = (
-                OrderSide.BUY
-                if str(item.get("transaction_type", "BUY")).upper() == "BUY"
-                else OrderSide.SELL
-            )
+            context = "get_orders"
+            raw_side = str(require(item, "transaction_type", context=context)).upper()
+            if raw_side not in ("BUY", "SELL"):
+                raise ValueError(f"{context}: unknown transaction_type {raw_side!r}")
+            side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
             instrument = str(item.get("instrument_token") or item.get("trading_symbol") or "")
             orders.append(
                 Order(
-                    order_id=str(item.get("order_id", "")),
+                    order_id=str(require(item, "order_id", context=context)),
                     instrument=instrument,
                     side=side,
-                    quantity=as_decimal(item.get("quantity", 0)),
-                    filled_quantity=as_decimal(item.get("filled_quantity", 0)),
+                    quantity=require_decimal(item, "quantity", context=context),
+                    filled_quantity=require_decimal(item, "filled_quantity", context=context),
                     price=price,
                     status=normalize_order_status(item.get("status")),
                     message=str(item["status_message"]) if item.get("status_message") else None,
@@ -185,35 +202,26 @@ class UpstoxAdapter(BaseRestAdapter):
     def cancel_order(self, order_id: str) -> Order:
         body = self._delete(f"/order/cancel/{order_id}")
         data = body.get("data") if isinstance(body, dict) else None
-        if isinstance(data, dict) and data.get("order_id"):
-            order_id = data["order_id"]
-        return Order(
-            order_id=order_id,
-            instrument="",
-            side=OrderSide.BUY,
-            quantity=Decimal(0),
-            filled_quantity=Decimal(0),
-            price=None,
-            status=OrderStatus.CANCELLED,
-        )
+        echoed = data.get("order_id") if isinstance(data, dict) else None
+        return self._refetch_order(order_id, echoed)
 
     def get_positions(self) -> list[Position]:
         body = self._get("/portfolio/short-term-positions")
         positions: list[Position] = []
-        for item in body.get("data", []):
+        for item in require_list(body, "data", context="get_positions"):
             positions.append(
                 Position(
                     instrument=item.get("instrument_token", ""),
-                    quantity=as_decimal(item.get("quantity", 0)),
-                    average_price=as_decimal(item.get("average_price", 0)),
-                    unrealised_pnl=as_decimal(item.get("unrealised", 0)),
+                    quantity=require_decimal(item, "quantity", context="get_positions"),
+                    average_price=require_decimal(item, "average_price", context="get_positions"),
+                    unrealised_pnl=optional_decimal(item, "unrealised"),
                 )
             )
         return positions
 
     def get_margin(self) -> Margin:
         body = self._get("/user/get-funds-and-margin")
-        data = body.get("data", {})
-        available = as_decimal(data.get("available_margin", 0))
-        used = as_decimal(data.get("used_margin", 0))
+        data = require_mapping(body, "data", context="get_margin")
+        available = require_decimal(data, "available_margin", context="get_margin")
+        used = require_decimal(data, "used_margin", context="get_margin")
         return Margin(available=available, used=used, total=available + used)

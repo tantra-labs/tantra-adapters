@@ -20,10 +20,17 @@ from tantra_adapters.common.models import (
     client_order_id_meta,
 )
 from tantra_adapters.common.parse import (
+    InstrumentNotFound,
     as_decimal,
     instrument_for_symbol,
     json_frame,
+    optional_decimal,
+    optional_int,
     parse_broker_ts,
+    require,
+    require_decimal,
+    require_list,
+    require_mapping,
 )
 
 
@@ -92,8 +99,10 @@ class AngelOneAdapter(BaseRestAdapter):
             "/rest/secure/angelbroking/market/v1/quote/",
             params={"exchange": exchange, "symboltoken": symbol},
         )
-        data = body.get("data", {})
-        ltp = as_decimal(data.get("ltp", 0))
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, dict) or not data:
+            raise InstrumentNotFound(instrument)
+        ltp = require_decimal(data, "ltp", context=f"get_quote {instrument}")
         return Quote(instrument=instrument, last_price=ltp)
 
     def get_bars(self, instrument: str, interval: str = "ONE_DAY", days: int = 100) -> list[Bar]:
@@ -111,7 +120,7 @@ class AngelOneAdapter(BaseRestAdapter):
             },
         )
         bars: list[Bar] = []
-        for candle in body.get("data", []):
+        for candle in require_list(body, "data", context="get_bars"):
             raw_ts = candle.get("timestamp")
             ts = parse_broker_ts(raw_ts) if raw_ts else None
             if ts is None:
@@ -121,11 +130,11 @@ class AngelOneAdapter(BaseRestAdapter):
                     instrument=instrument,
                     interval=interval,
                     ts=ts,
-                    open=as_decimal(candle.get("open", 0)),
-                    high=as_decimal(candle.get("high", 0)),
-                    low=as_decimal(candle.get("low", 0)),
-                    close=as_decimal(candle.get("close", 0)),
-                    volume=int(candle.get("volume") or 0),
+                    open=require_decimal(candle, "open", context="get_bars"),
+                    high=require_decimal(candle, "high", context="get_bars"),
+                    low=require_decimal(candle, "low", context="get_bars"),
+                    close=require_decimal(candle, "close", context="get_bars"),
+                    volume=optional_int(candle, "volume"),
                 )
             )
         return bars[-days:] if days else bars
@@ -175,7 +184,7 @@ class AngelOneAdapter(BaseRestAdapter):
     def get_orders(self) -> list[Order]:
         body = self._get("/rest/secure/angelbroking/order/v1/getOrderBook")
         orders: list[Order] = []
-        for item in body.get("data") or []:
+        for item in require_list(body, "data", context="get_orders"):
             if not isinstance(item, dict):
                 continue
             price_raw = item.get("averageprice") or item.get("price")
@@ -184,18 +193,18 @@ class AngelOneAdapter(BaseRestAdapter):
             tag_val = item.get("ordertag") or item.get("tag")
             if tag_val is not None:
                 meta["tag"] = str(tag_val)
-            side = (
-                OrderSide.BUY
-                if str(item.get("transactiontype", "BUY")).upper() == "BUY"
-                else OrderSide.SELL
-            )
+            context = "get_orders"
+            raw_side = str(require(item, "transactiontype", context=context)).upper()
+            if raw_side not in ("BUY", "SELL"):
+                raise ValueError(f"{context}: unknown transactiontype {raw_side!r}")
+            side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
             orders.append(
                 Order(
-                    order_id=str(item.get("orderid", "")),
+                    order_id=str(require(item, "orderid", context=context)),
                     instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
                     side=side,
-                    quantity=as_decimal(item.get("quantity", 0)),
-                    filled_quantity=as_decimal(item.get("filledshares", 0)),
+                    quantity=require_decimal(item, "quantity", context=context),
+                    filled_quantity=require_decimal(item, "filledshares", context=context),
                     price=price,
                     status=normalize_order_status(item.get("orderstatus") or item.get("status")),
                     message=str(item["text"]) if item.get("text") else None,
@@ -210,38 +219,30 @@ class AngelOneAdapter(BaseRestAdapter):
             {"variety": "NORMAL", "orderid": order_id},
         )
         data = body.get("data") if isinstance(body, dict) else None
-        if isinstance(data, dict) and data.get("orderid"):
-            order_id = data["orderid"]
-        return Order(
-            order_id=order_id,
-            instrument="",
-            side=OrderSide.BUY,
-            quantity=Decimal(0),
-            filled_quantity=Decimal(0),
-            price=None,
-            status=OrderStatus.CANCELLED,
-            message=str(data.get("message")) if isinstance(data, dict) else None,
-        )
+        echoed = data.get("orderid") if isinstance(data, dict) else None
+        return self._refetch_order(order_id, echoed)
 
     def get_positions(self) -> list[Position]:
         body = self._get("/rest/secure/angelbroking/order/v1/getPosition")
         positions: list[Position] = []
-        for item in body.get("data", []):
+        for item in require_list(body, "data", context="get_positions"):
             positions.append(
                 Position(
                     instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
-                    quantity=as_decimal(item.get("quantity", 0)),
-                    average_price=as_decimal(item.get("avgprice", 0)),
-                    unrealised_pnl=as_decimal(item.get("unrealised", 0)),
+                    quantity=require_decimal(item, "quantity", context="get_positions"),
+                    average_price=require_decimal(item, "avgprice", context="get_positions"),
+                    unrealised_pnl=optional_decimal(item, "unrealised"),
                 )
             )
         return positions
 
     def get_margin(self) -> Margin:
         body = self._get("/rest/secure/angelbroking/portfolio/v1/getAllHolding")
-        data = body.get("data", {})
-        available = as_decimal(data.get("totalholdingvalue", data.get("availablecash", 0)))
-        return Margin(available=available, used=Decimal(0), total=available)
+        data = require_mapping(body, "data", context="get_margin")
+        context = "get_margin"
+        available = require_decimal(data, "totalholdingvalue", "availablecash", context=context)
+        used = require_decimal(data, "utiliseddebits", context=context)
+        return Margin(available=available, used=used, total=available + used)
 
     @staticmethod
     def _split_instrument(instrument: str) -> tuple[str, str]:

@@ -7,11 +7,94 @@ payload can never smuggle binary floating point into a financial field.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 _IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+
+
+class MissingBrokerField(ValueError):
+    """A required field was absent from a broker response (never defaulted)."""
+
+    def __init__(self, field: str, context: str) -> None:
+        self.field = field
+        self.context = context
+        super().__init__(f"{context}: broker response is missing {field!r}")
+
+
+class InstrumentNotFound(LookupError):
+    """The broker response carried no data for the requested instrument."""
+
+    def __init__(self, instrument: str) -> None:
+        self.instrument = instrument
+        super().__init__(f"broker response has no data for instrument {instrument!r}")
+
+
+def _present(value: object) -> bool:
+    return value is not None and value != ""
+
+
+def require(mapping: Mapping[str, Any], *keys: str, context: str) -> Any:
+    """First of ``keys`` present with a non-None, non-empty value, else raise."""
+    for key in keys:
+        value = mapping.get(key)
+        if _present(value):
+            return value
+    raise MissingBrokerField("/".join(keys), context)
+
+
+def require_decimal(mapping: Mapping[str, Any], *keys: str, context: str) -> Decimal:
+    """Like :func:`require` but coerced to an exact ``Decimal``."""
+    return as_decimal(require(mapping, *keys, context=context))
+
+
+def optional_decimal(mapping: Mapping[str, Any], *keys: str) -> Decimal | None:
+    """``Decimal`` of the first present key, or ``None`` (a real 0 stays 0)."""
+    for key in keys:
+        value = mapping.get(key)
+        if value is not None and value != "":
+            return as_decimal(value)
+    return None
+
+
+def optional_int_value(value: object) -> int | None:
+    """Integer for a scalar, or ``None`` when absent/empty; floats and fractions rejected."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, float):
+        raise TypeError("float is forbidden in financial fields")
+    if isinstance(value, Decimal):
+        if value != value.to_integral_value():
+            raise ValueError(f"expected an integer, got {value}")
+        return int(value)
+    return int(value)  # type: ignore[call-overload,no-any-return]
+
+
+def optional_int(mapping: Mapping[str, Any], *keys: str) -> int | None:
+    """Integer of the first present key, or ``None``; floats are rejected."""
+    for key in keys:
+        value = mapping.get(key)
+        if value is not None and value != "":
+            return optional_int_value(value)
+    return None
+
+
+def require_list(mapping: Mapping[str, Any], *keys: str, context: str) -> list[Any]:
+    """A required list container; a present empty list is a real empty book."""
+    value = require(mapping, *keys, context=context)
+    if not isinstance(value, list):
+        raise ValueError(f"{context}: expected a list under {'/'.join(keys)!r}")
+    return value
+
+
+def require_mapping(mapping: Mapping[str, Any], *keys: str, context: str) -> Mapping[str, Any]:
+    """A required object container."""
+    value = require(mapping, *keys, context=context)
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{context}: expected an object under {'/'.join(keys)!r}")
+    return value
 
 
 def json_frame(frame: str) -> dict[str, Any]:
@@ -22,7 +105,7 @@ def json_frame(frame: str) -> dict[str, Any]:
     test failure rather than silently dropping the frame.
     """
     try:
-        payload = json.loads(frame)
+        payload = json.loads(frame, parse_float=Decimal)
     except (ValueError, TypeError) as exc:
         raise ValueError(f"invalid tick frame: {frame!r}") from exc
     if not isinstance(payload, dict):

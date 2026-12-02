@@ -85,6 +85,26 @@ def build_transport() -> MockTransport:
         f"{BASE}/funds/balance",
         (200, {"data": {"availableBalance": "88000.50", "utilizedBalance": "5000.00"}}),
     )
+    transport.add(
+        "GET",
+        f"{BASE}/orders",
+        (
+            200,
+            {
+                "data": [
+                    {
+                        "orderid": "KT-5555",
+                        "exchange": "NSE",
+                        "tradingSymbol": "X",
+                        "transactionType": "BUY",
+                        "quantity": "1",
+                        "filledQty": "0",
+                        "status": "CANCELLED",
+                    }
+                ]
+            },
+        ),
+    )
     return transport
 
 

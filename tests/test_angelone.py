@@ -87,7 +87,27 @@ def build_transport() -> MockTransport:
     transport.add(
         "GET",
         f"{BASE}/rest/secure/angelbroking/portfolio/v1/getAllHolding",
-        (200, {"data": {"totalholdingvalue": "88000.50"}}),
+        (200, {"data": {"totalholdingvalue": "88000.50", "utiliseddebits": "0"}}),
+    )
+    transport.add(
+        "GET",
+        f"{BASE}/rest/secure/angelbroking/order/v1/getOrderBook",
+        (
+            200,
+            {
+                "data": [
+                    {
+                        "orderid": "ANG-7777",
+                        "exchange": "NSE",
+                        "tradingsymbol": "X",
+                        "transactiontype": "BUY",
+                        "quantity": "1",
+                        "filledshares": "0",
+                        "orderstatus": "cancelled",
+                    }
+                ]
+            },
+        ),
     )
     return transport
 

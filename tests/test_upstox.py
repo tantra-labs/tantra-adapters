@@ -70,6 +70,25 @@ def build_transport() -> MockTransport:
         f"{BASE}/user/get-funds-and-margin",
         (200, {"data": {"available_margin": "88000.50", "used_margin": "5000.00"}}),
     )
+    transport.add(
+        "GET",
+        f"{BASE}/order/retrieve-all",
+        (
+            200,
+            {
+                "data": [
+                    {
+                        "order_id": "UPX-9876",
+                        "instrument_token": "NSE_EQ|X",
+                        "transaction_type": "BUY",
+                        "quantity": "1",
+                        "filled_quantity": "0",
+                        "status": "cancelled",
+                    }
+                ]
+            },
+        ),
+    )
     return transport
 
 

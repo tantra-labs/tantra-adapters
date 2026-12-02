@@ -50,12 +50,36 @@ def build_transport() -> MockTransport:
     )
     transport.add(
         "GET",
+        f"{BASE}/v2/orders",
+        (
+            200,
+            {
+                "data": [
+                    {
+                        "orderId": "DHAN-4242",
+                        "exchangeSegment": "NSE_EQ",
+                        "tradingSymbol": "RELIANCE-EQ",
+                        "transactionType": "SELL",
+                        "quantity": "25",
+                        "filledQty": "0",
+                        "orderStatus": "CANCELLED",
+                    }
+                ]
+            },
+        ),
+    )
+    transport.add(
+        "GET",
         f"{BASE}/v2/funds",
         (
             200,
             {
                 "data": {
-                    "funds": {"availabelBalance": "88000.50", "withdrawableBalance": "88000.50"}
+                    "funds": {
+                        "availabelBalance": "88000.50",
+                        "withdrawableBalance": "88000.50",
+                        "utilisedAmount": "0",
+                    }
                 }
             },
         ),

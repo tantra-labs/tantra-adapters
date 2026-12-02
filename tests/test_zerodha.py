@@ -63,6 +63,26 @@ def build_transport() -> MockTransport:
     )
     transport.add(
         "GET",
+        f"{BASE}/orders",
+        (
+            200,
+            {
+                "data": [
+                    {
+                        "order_id": "2501010001",
+                        "exchange": "NSE",
+                        "tradingsymbol": "RELIANCE-EQ",
+                        "transaction_type": "BUY",
+                        "quantity": 10,
+                        "filled_quantity": 0,
+                        "status": "CANCELLED",
+                    }
+                ]
+            },
+        ),
+    )
+    transport.add(
+        "GET",
         f"{BASE}/user/margins",
         (200, {"data": {"equity": {"net": 95000, "used": {"debits": 5000}}}}),
     )

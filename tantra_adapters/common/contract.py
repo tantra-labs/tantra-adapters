@@ -118,7 +118,14 @@ def to_rust_bar(bar: models.Bar) -> dict[str, object]:
     (snake_case fields, exact decimal strings, RFC 3339 UTC timestamps);
     the parquet/JSON bridge in the ``tantra-ffi`` wheel is the consuming
     follow-on (plan 0003 Phase C).
+
+    The Rust ``Bar`` requires a volume, so a bar whose broker omitted volume
+    (``volume is None``) is rejected rather than sent as ``0``.
     """
+    if bar.volume is None:
+        raise ValueError(
+            f"cannot map {bar.instrument} bar at {bar.ts} to the Rust Bar: broker sent no volume"
+        )
     return {
         "instrument": bar.instrument,
         "interval": bar.interval,

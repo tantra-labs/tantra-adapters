@@ -66,6 +66,25 @@ def build_transport() -> MockTransport:
         f"{BASE}/funds",
         (200, {"fund_limit": {"cash": "88000.50", "used_margin": "5000.00"}}),
     )
+    transport.add(
+        "GET",
+        f"{BASE}/orders",
+        (
+            200,
+            {
+                "orderBook": [
+                    {
+                        "id": "FY-4242",
+                        "symbol": "NSE:X",
+                        "side": 1,
+                        "qty": 1,
+                        "filledQty": 0,
+                        "status": "CANCELLED",
+                    }
+                ]
+            },
+        ),
+    )
     return transport
 
 
@@ -108,12 +127,11 @@ def test_place_order_returns_pending_with_broker_order_id() -> None:
     assert order.side is OrderSide.SELL
 
 
-def test_cancel_order_parses_response_message() -> None:
+def test_cancel_order_returns_refetched_order() -> None:
     adapter = build_adapter()
     order = adapter.cancel_order("FY-4242")
     assert order.order_id == "FY-4242"
     assert order.status is OrderStatus.CANCELLED
-    assert order.message == "Order cancelled"
 
 
 def test_get_positions_translates_fields() -> None:

@@ -43,6 +43,8 @@ from tantra_adapters.common.models import (
     TimeInForce,
 )
 from tantra_adapters.common.parse import (
+    InstrumentNotFound,
+    MissingBrokerField,
     as_decimal,
     as_iso_ts,
     non_negative_decimal,
@@ -67,7 +69,9 @@ __all__ = [
     "BrokerCredentials",
     "CallSummary",
     "HttpTransport",
+    "InstrumentNotFound",
     "Margin",
+    "MissingBrokerField",
     "MockTransport",
     "MockTransportError",
     "MockWebSocketTransport",

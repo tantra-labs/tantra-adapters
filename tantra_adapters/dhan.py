@@ -20,10 +20,17 @@ from tantra_adapters.common.models import (
     client_order_id_meta,
 )
 from tantra_adapters.common.parse import (
+    InstrumentNotFound,
     as_decimal,
     instrument_for_symbol,
     json_frame,
+    optional_decimal,
+    optional_int,
     parse_broker_ts,
+    require,
+    require_decimal,
+    require_list,
+    require_mapping,
 )
 
 
@@ -101,7 +108,9 @@ class DhanAdapter(BaseRestAdapter):
         _, symbol = self._exchange_segment(instrument)
         body = self._get(f"/v2/marketfeed/ltp/{symbol}")
         ltp_map = body.get("ltp") if isinstance(body, dict) else None
-        last_price = as_decimal(ltp_map.get(symbol, 0) if isinstance(ltp_map, dict) else 0)
+        if not isinstance(ltp_map, dict) or ltp_map.get(symbol) in (None, ""):
+            raise InstrumentNotFound(instrument)
+        last_price = as_decimal(ltp_map[symbol])
         return Quote(instrument=instrument, last_price=last_price)
 
     def get_bars(self, instrument: str, interval: str = "1D", days: int = 100) -> list[Bar]:
@@ -121,7 +130,7 @@ class DhanAdapter(BaseRestAdapter):
             },
         )
         bars: list[Bar] = []
-        for candle in body.get("data", []):
+        for candle in require_list(body, "data", context="get_bars"):
             raw_ts = candle.get("timestamp") or candle.get("candleTime")
             ts = parse_broker_ts(raw_ts) if raw_ts else None
             if ts is None:
@@ -131,11 +140,11 @@ class DhanAdapter(BaseRestAdapter):
                     instrument=instrument,
                     interval=interval,
                     ts=ts,
-                    open=as_decimal(candle.get("open", 0)),
-                    high=as_decimal(candle.get("high", 0)),
-                    low=as_decimal(candle.get("low", 0)),
-                    close=as_decimal(candle.get("close", 0)),
-                    volume=int(candle.get("volume") or 0),
+                    open=require_decimal(candle, "open", context="get_bars"),
+                    high=require_decimal(candle, "high", context="get_bars"),
+                    low=require_decimal(candle, "low", context="get_bars"),
+                    close=require_decimal(candle, "close", context="get_bars"),
+                    volume=optional_int(candle, "volume"),
                 )
             )
         return bars[-days:] if days else bars
@@ -184,7 +193,9 @@ class DhanAdapter(BaseRestAdapter):
 
     def get_orders(self) -> list[Order]:
         body = self._get("/v2/orders")
-        raw_items = body if isinstance(body, list) else body.get("data", [])
+        raw_items = (
+            body if isinstance(body, list) else require_list(body, "data", context="get_orders")
+        )
         orders: list[Order] = []
         for item in raw_items or []:
             if not isinstance(item, dict):
@@ -195,19 +206,20 @@ class DhanAdapter(BaseRestAdapter):
             tag_val = item.get("correlationId") or item.get("tag")
             if tag_val is not None:
                 meta["tag"] = str(tag_val)
-            side = (
-                OrderSide.BUY
-                if str(item.get("transactionType", "BUY")).upper() == "BUY"
-                else OrderSide.SELL
-            )
-            filled_raw = item.get("filledQty") or item.get("tradedQuantity") or 0
+            context = "get_orders"
+            raw_side = str(require(item, "transactionType", context=context)).upper()
+            if raw_side not in ("BUY", "SELL"):
+                raise ValueError(f"{context}: unknown transactionType {raw_side!r}")
+            side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
             orders.append(
                 Order(
-                    order_id=str(item.get("orderId", "")),
+                    order_id=str(require(item, "orderId", context=context)),
                     instrument=f"{item.get('exchangeSegment', '')}:{item.get('tradingSymbol', '')}",
                     side=side,
-                    quantity=as_decimal(item.get("quantity", 0)),
-                    filled_quantity=as_decimal(filled_raw),
+                    quantity=require_decimal(item, "quantity", context=context),
+                    filled_quantity=require_decimal(
+                        item, "filledQty", "tradedQuantity", context=context
+                    ),
                     price=price,
                     status=normalize_order_status(item.get("orderStatus")),
                     message=str(item["omsErrorDescription"])
@@ -221,37 +233,31 @@ class DhanAdapter(BaseRestAdapter):
     def cancel_order(self, order_id: str) -> Order:
         body = self._delete(f"/v2/orders/{order_id}")
         data = body.get("data") if isinstance(body, dict) else None
-        if isinstance(data, dict) and data.get("orderId"):
-            order_id = data["orderId"]
-        return Order(
-            order_id=order_id,
-            instrument="",
-            side=OrderSide.BUY,
-            quantity=Decimal(0),
-            filled_quantity=Decimal(0),
-            price=None,
-            status=OrderStatus.CANCELLED,
-            message=str(data.get("orderStatus", "CANCELLED")) if isinstance(data, dict) else None,
-        )
+        echoed = data.get("orderId") if isinstance(data, dict) else None
+        return self._refetch_order(order_id, echoed)
 
     def get_positions(self) -> list[Position]:
         body = self._get("/v2/positions")
         positions: list[Position] = []
-        for item in body.get("data", []):
+        for item in require_list(body, "data", context="get_positions"):
+            context = "get_positions"
             positions.append(
                 Position(
                     instrument=f"{item.get('exchangeSegment', '')}:{item.get('tradingSymbol', '')}",
-                    quantity=as_decimal(item.get("buyQty", 0)) - as_decimal(item.get("sellQty", 0)),
-                    average_price=as_decimal(item.get("avgTradedPrice", 0)),
-                    unrealised_pnl=as_decimal(item.get("unrealizedProfitLoss", 0)),
+                    quantity=require_decimal(item, "buyQty", context=context)
+                    - require_decimal(item, "sellQty", context=context),
+                    average_price=require_decimal(item, "avgTradedPrice", context=context),
+                    unrealised_pnl=optional_decimal(item, "unrealizedProfitLoss"),
                 )
             )
         return positions
 
     def get_margin(self) -> Margin:
         body = self._get("/v2/funds")
-        funds = body.get("data", {}).get("funds", {})
-        available = as_decimal(funds.get("availabelBalance", funds.get("availableBalance", 0)))
-        total = as_decimal(funds.get("withdrawableBalance", available))
-        used = as_decimal(funds.get("utilisedAmount", 0))
-        return Margin(available=available, used=used, total=total)
+        funds = require_mapping(
+            require_mapping(body, "data", context="get_margin"), "funds", context="get_margin"
+        )
+        context = "get_margin"
+        available = require_decimal(funds, "availabelBalance", "availableBalance", context=context)
+        used = require_decimal(funds, "utilisedAmount", context=context)
+        return Margin(available=available, used=used, total=available + used)
