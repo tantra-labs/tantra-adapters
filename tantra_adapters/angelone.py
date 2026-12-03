@@ -54,7 +54,7 @@ class AngelOneAdapter(BaseRestAdapter):
     ws_url = "wss://smartapisocket.angelone.in/smartstream"
 
     def _ws_headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.credentials.access_token}"}
+        return {"Authorization": f"Bearer {self.credentials.access_token.get_secret_value()}"}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
         return list(instruments)
@@ -85,8 +85,8 @@ class AngelOneAdapter(BaseRestAdapter):
 
     def _headers(self) -> dict[str, str]:
         headers = super()._headers()
-        if self.credentials.access_token:
-            headers["Authorization"] = f"Bearer {self.credentials.access_token}"
+        if self.credentials.access_token.get_secret_value():
+            headers["Authorization"] = f"Bearer {self.credentials.access_token.get_secret_value()}"
         if self.credentials.client_id:
             headers["X-ClientCode"] = self.credentials.client_id
         if self.credentials.api_key:

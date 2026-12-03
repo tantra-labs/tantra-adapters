@@ -59,7 +59,7 @@ class DhanAdapter(BaseRestAdapter):
     ws_url = "wss://api-feed.dhan.co"
 
     def _ws_headers(self) -> dict[str, str]:
-        return {"access-token": self.credentials.access_token}
+        return {"access-token": self.credentials.access_token.get_secret_value()}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
         return [_dhan_symbol(instrument) for instrument in instruments]
@@ -88,8 +88,8 @@ class DhanAdapter(BaseRestAdapter):
 
     def _headers(self) -> dict[str, str]:
         headers = super()._headers()
-        if self.credentials.access_token:
-            headers["access-token"] = self.credentials.access_token
+        if self.credentials.access_token.get_secret_value():
+            headers["access-token"] = self.credentials.access_token.get_secret_value()
         if self.credentials.client_id:
             headers["client-id"] = self.credentials.client_id
         return headers

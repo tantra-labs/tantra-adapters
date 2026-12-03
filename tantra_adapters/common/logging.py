@@ -40,6 +40,43 @@ _SENSITIVE_QUERY_KEYS = frozenset(
     }
 )
 
+_PAYLOAD_EXTRA_KEYS = frozenset(
+    {
+        "jwttoken",
+        "refreshtoken",
+        "feedtoken",
+        "access_token",
+        "refresh_token",
+        "feed_token",
+    }
+)
+_MAX_STR = 500
+
+
+def _is_sensitive_key(key: object) -> bool:
+    lowered = str(key).lower()
+    return (
+        lowered in _SENSITIVE_QUERY_KEYS
+        or lowered in _PAYLOAD_EXTRA_KEYS
+        or any(fragment in lowered for fragment in _SENSITIVE_HEADER_FRAGMENTS)
+    )
+
+
+def redact_payload(obj: object) -> object:
+    """Deep-copy a dict/list payload, masking values under credential-like keys.
+
+    Strings are truncated to 500 characters so error text stays bounded.
+    """
+    if isinstance(obj, dict):
+        return {
+            k: (_REDACTED if _is_sensitive_key(k) else redact_payload(v)) for k, v in obj.items()
+        }
+    if isinstance(obj, (list, tuple)):
+        return [redact_payload(v) for v in obj]
+    if isinstance(obj, str):
+        return obj[:_MAX_STR]
+    return obj
+
 
 class CallSummary(TypedDict):
     """The structured audit record for one adapter call."""

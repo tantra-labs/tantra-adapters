@@ -53,7 +53,7 @@ class IIFLAdapter(BaseRestAdapter):
     ws_url = "wss://tools.iiflsec.com/a/equities/1.0/stream"
 
     def _ws_headers(self) -> dict[str, str]:
-        headers = {"Authorization": f"Bearer {self.credentials.access_token}"}
+        headers = {"Authorization": f"Bearer {self.credentials.access_token.get_secret_value()}"}
         if self.credentials.api_key:
             headers["client_id"] = self.credentials.api_key
         return headers
@@ -91,8 +91,8 @@ class IIFLAdapter(BaseRestAdapter):
 
     def _headers(self) -> dict[str, str]:
         headers = super()._headers()
-        if self.credentials.access_token:
-            headers["Authorization"] = f"Bearer {self.credentials.access_token}"
+        if self.credentials.access_token.get_secret_value():
+            headers["Authorization"] = f"Bearer {self.credentials.access_token.get_secret_value()}"
         if self.credentials.api_key:
             headers["client_id"] = self.credentials.api_key
         return headers

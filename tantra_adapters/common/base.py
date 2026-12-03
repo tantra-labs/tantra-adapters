@@ -12,7 +12,7 @@ from typing import Any
 from tantra_adapters.common.auth import SessionState
 from tantra_adapters.common.config import BrokerCredentials
 from tantra_adapters.common.idempotency import AmbiguousOrderError, tag_matches_client_order_id
-from tantra_adapters.common.logging import log_call_summary
+from tantra_adapters.common.logging import log_call_summary, redact_payload
 from tantra_adapters.common.models import Order, OrderRequest, Tick
 from tantra_adapters.common.parse import (
     MissingBrokerField,
@@ -357,4 +357,4 @@ class BrokerApiError(RuntimeError):
     def __init__(self, status: int, detail: object = None) -> None:
         self.status = status
         self.detail = detail
-        super().__init__(f"broker API error {status}: {detail!r}")
+        super().__init__(f"broker API error {status}: {redact_payload(detail)!r}")

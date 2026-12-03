@@ -44,7 +44,7 @@ def test_dhan_template_loads_specific_fields() -> None:
     config = AdapterConfig.from_toml(CONFIGS / "dhan.toml")
     assert config.broker == "dhan"
     assert config.paper is False
-    assert config.credentials.access_token == "YOUR_ACCESS_TOKEN"
+    assert config.credentials.access_token.get_secret_value() == "YOUR_ACCESS_TOKEN"
 
 
 def test_paper_template_is_paper_routed() -> None:

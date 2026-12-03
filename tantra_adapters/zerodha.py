@@ -59,7 +59,10 @@ class ZerodhaAdapter(BaseRestAdapter):
 
     def _ws_headers(self) -> dict[str, str]:
         return {
-            "Authorization": (f"token {self.credentials.api_key}:{self.credentials.access_token}")
+            "Authorization": (
+                f"token {self.credentials.api_key}:"
+                f"{self.credentials.access_token.get_secret_value()}"
+            )
         }
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
@@ -91,9 +94,10 @@ class ZerodhaAdapter(BaseRestAdapter):
 
     def _headers(self) -> dict[str, str]:
         headers = super()._headers()
-        if self.credentials.api_key and self.credentials.access_token:
+        if self.credentials.api_key and self.credentials.access_token.get_secret_value():
             headers["authorization"] = (
-                f"token {self.credentials.api_key}:{self.credentials.access_token}"
+                f"token {self.credentials.api_key}:"
+                f"{self.credentials.access_token.get_secret_value()}"
             )
         return headers
 

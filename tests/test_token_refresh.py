@@ -36,7 +36,7 @@ def _adapter_with_refresh(
         refresh_count[0] += 1
         adapter.credentials.access_token = f"fresh-{refresh_count[0]}"
         adapter.session = SessionState(
-            access_token=adapter.credentials.access_token, expires_at=future
+            access_token=adapter.credentials.access_token.get_secret_value(), expires_at=future
         )
 
     # A valid session (expiry far in the future): no preemptive refresh.
@@ -132,6 +132,6 @@ def test_build_refresh_reruns_login_and_mutates_state() -> None:
     session = SessionState(access_token="stale-token", expires_at=0)
     refresh = build_refresh("zerodha", transport, credentials, session)
     refresh()
-    assert credentials.access_token == "kite-token-2"
+    assert credentials.access_token.get_secret_value() == "kite-token-2"
     assert session.access_token == "kite-token-2"
     assert not session.is_expired(unix_time=int(time.time()))

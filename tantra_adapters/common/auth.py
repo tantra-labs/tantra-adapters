@@ -21,9 +21,12 @@ import hashlib
 import hmac
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from pydantic import SecretStr
 
 from tantra_adapters.common.config import BrokerCredentials
+from tantra_adapters.common.logging import _REDACTED
 from tantra_adapters.common.protocols import HttpTransport
 
 
@@ -67,9 +70,16 @@ def _base32_decode(secret: str) -> bytes:
 class SessionState:
     """Tracks an access token's expiry so adapters refresh before a 401."""
 
-    access_token: str = ""
-    feed_token: str | None = None
+    access_token: str = field(default="", repr=False)
+    feed_token: str | None = field(default=None, repr=False)
     expires_at: int = 0
+
+    def __repr__(self) -> str:
+        feed = repr(_REDACTED) if self.feed_token else "None"
+        return (
+            f"SessionState(access_token={_REDACTED!r}, feed_token={feed}, "
+            f"expires_at={self.expires_at})"
+        )
 
     def is_expired(self, unix_time: int | None = None) -> bool:
         now = unix_time if unix_time is not None else int(time.time())
@@ -94,7 +104,7 @@ def login_zerodha(
     from tantra_adapters.common.base import BrokerApiError
 
     base = "https://kite.zerodha.com/api"
-    code = totp_code(credentials.totp_seed, unix_time)
+    code = totp_code(credentials.totp_seed.get_secret_value(), unix_time)
 
     status, body = transport.request(
         "POST",
@@ -115,7 +125,7 @@ def login_zerodha(
     request_token = _require(body, "request_token")
 
     checksum = hashlib.sha256(
-        f"{credentials.api_key}{request_token}{credentials.api_secret}".encode()
+        f"{credentials.api_key}{request_token}{credentials.api_secret.get_secret_value()}".encode()
     ).hexdigest()
     status, body = transport.request(
         "POST",
@@ -147,8 +157,10 @@ def login_angelone(
     from tantra_adapters.common.base import BrokerApiError
 
     base = "https://apiconnect.angelone.in"
-    password_b64 = base64.b64encode(hashlib.sha256(credentials.password.encode()).digest()).decode()
-    code = totp_code(credentials.totp_seed, unix_time)
+    password_b64 = base64.b64encode(
+        hashlib.sha256(credentials.password.get_secret_value().encode()).digest()
+    ).decode()
+    code = totp_code(credentials.totp_seed.get_secret_value(), unix_time)
 
     headers = {
         "X-PrivateKey": credentials.api_key,
@@ -191,7 +203,7 @@ def login_upstox(
     from tantra_adapters.common.base import BrokerApiError
 
     base = "https://api.upstox.com"
-    code = totp_code(credentials.totp_seed, unix_time)
+    code = totp_code(credentials.totp_seed.get_secret_value(), unix_time)
     status, body = transport.request(
         "POST",
         f"{base}/service/login/authenticate/v3/totp",
@@ -213,7 +225,7 @@ def login_upstox(
         payload={
             "code": auth_code,
             "client_id": credentials.api_key,
-            "client_secret": credentials.api_secret,
+            "client_secret": credentials.api_secret.get_secret_value(),
             "grant_type": "authorization_code",
         },
     )
@@ -241,11 +253,13 @@ def login(broker: str, transport: HttpTransport, credentials: BrokerCredentials)
     if broker == "upstox":
         return login_upstox(transport, credentials)
     if broker in TOKEN_ONLY_BROKERS:
-        if not credentials.access_token:
+        if not credentials.access_token.get_secret_value():
             raise ValueError(
                 f"broker '{broker}' requires a provisioned access_token (no interactive login)"
             )
-        return SessionState(access_token=credentials.access_token, expires_at=_day_expiry())
+        return SessionState(
+            access_token=credentials.access_token.get_secret_value(), expires_at=_day_expiry()
+        )
     raise ValueError(f"unknown broker for headless login: {broker!r}")
 
 
@@ -265,7 +279,7 @@ def build_refresh(
 
     def _refresh() -> None:
         state = login(broker, transport, credentials)
-        credentials.access_token = state.access_token
+        credentials.access_token = SecretStr(state.access_token)
         session.access_token = state.access_token
         session.feed_token = state.feed_token
         session.expires_at = state.expires_at
@@ -276,7 +290,8 @@ def build_refresh(
 def _require(body: object, field: str) -> str:
     data = body.get("data", body) if isinstance(body, dict) else body
     if not isinstance(data, dict) or not data.get(field):
-        raise ValueError(f"missing {field!r} in login response: {body!r}")
+        keys = sorted(str(k) for k in data) if isinstance(data, dict) else []
+        raise ValueError(f"missing {field!r} in login response (keys: {keys})")
     return str(data[field])
 
 

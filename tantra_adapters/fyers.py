@@ -53,7 +53,7 @@ class FyersAdapter(BaseRestAdapter):
     ws_url = "wss://api-t1.fyers.in/v3/data/socket"
 
     def _ws_headers(self) -> dict[str, str]:
-        return {"Authorization": f"{self.credentials.access_token}"}
+        return {"Authorization": f"{self.credentials.access_token.get_secret_value()}"}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
         return list(instruments)
@@ -84,8 +84,8 @@ class FyersAdapter(BaseRestAdapter):
 
     def _headers(self) -> dict[str, str]:
         headers = super()._headers()
-        if self.credentials.access_token:
-            headers["Authorization"] = f"{self.credentials.access_token}"
+        if self.credentials.access_token.get_secret_value():
+            headers["Authorization"] = f"{self.credentials.access_token.get_secret_value()}"
         return headers
 
     def get_quote(self, instrument: str) -> Quote:
