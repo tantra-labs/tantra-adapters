@@ -11,7 +11,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 |---|-------|----------|--------|------|
 | [0009](0009-entry-point-adapter-contract.md) | Entry-point plugins do not satisfy the wheel `Adapter` contract | high | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0010](0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | high | open | [0005](../plans/0005-design-review-2026-11.md) |
-| [0011](0011-live-order-gate.md) | Python live order path un-gated | high | open | [0005](../plans/0005-design-review-2026-11.md) |
+| [0019](0019-paper-flag-advisory-and-examples-gate.md) | Residual of 0011: `paper` config flag is advisory; `tantra-examples` gate not pointed at the adapter-side gate | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0012](0012-instrument-resolution-and-tokens.md) | Raw broker identifiers leak through the ACL; no instrument master | high | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0014](0014-session-expiry-and-refresh.md) | Session expiry hardcoded; unlocked refresh; unofficial login | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0016](0016-timestamp-normalisation.md) | Naive datetimes and mixed IST/UTC | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
@@ -22,6 +22,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Closed In |
 |---|-------|-----------|
+| 0011 | Python live order path un-gated | Closed 2026-12-03 (`5d2070e`): `BaseRestAdapter.__init_subclass__` wraps place/cancel/modify of every subclass; `LiveOrdersDisabled` unless `allow_live=True` or env `TANTRA_ALLOW_LIVE_PYTHON_ORDERS=1`; WARNING when enabled; paper/recording/replaying adapters ungated; test `test_live_gate`. Residual: gap [0019](0019-paper-flag-advisory-and-examples-gate.md). Root gap 0013. |
 | 0015 | Secrets were plain `str`; no redaction in repr/dump/exceptions | Closed 2026-12-03 (`9360b1c`): `SecretStr` credential fields (`validate_assignment`), redacted `SessionState` repr, `BrokerApiError`/`_require` messages scrubbed via `logging.redact_payload`, `BrokerCredentials.from_env` (`TANTRA_<BROKER>_<FIELD>`, `_FILE` precedence) + `AdapterConfig.load` (env over TOML), `from_toml` rejects group/world-accessible files holding real secrets. Tests `test_credential_redaction.py`; `pytest` 305, `mypy --strict`, `ruff`. |
 | 0001 | Missing broker contract tests for angelone, upstox, fyers, kotak, iifl | plan 0002 Phase A — `tests/test_{angelone,upstox,fyers,kotak,iifl}.py` mirroring `test_dhan.py` (`MockTransport` canned payloads; exact `Decimal` assertions; error paths), `2026-11-13` |
 | 0002 | `get_bars` returns a single `Quote` stub instead of OHLCV history (6 of 7 brokers) | plan 0002 Phase A — real historical-candle endpoints per broker (`dhan` charts, `angelone` historical, `upstox` historical-candle, `fyers` history, `kotak` historical, `iifl` historical) returning `list[Bar]` honoring `interval`/`days`, `2026-11-13` |

@@ -28,7 +28,7 @@ Python adapters send no tag/algo id and ignore TIF/product on 5 of 7 brokers; Ru
 | ~~[0008](../gaps/README.md#closed-gaps)~~ | No idempotency token or algo tag; POSTs auto-retry and replay | design-flaw | **closed (2026-11-25)** |
 | [0009](../gaps/0009-entry-point-adapter-contract.md) | Entry-point plugins do not satisfy the wheel `Adapter` contract | design-flaw | high |
 | [0010](../gaps/0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | duplication | high |
-| [0011](../gaps/0011-live-order-gate.md) | Python live order path un-gated | design-flaw | high |
+| 0011 (closed) | Python live order path un-gated | design-flaw | high |
 | [0012](../gaps/0012-instrument-resolution-and-tokens.md) | Raw broker identifiers leak through the ACL; no instrument master | design-flaw | high |
 | ~~0013~~ (closed `64cf83f`) | Missing data fabricated as zero | design-flaw | high |
 | [0014](../gaps/0014-session-expiry-and-refresh.md) | Session expiry hardcoded; unlocked refresh; unofficial login | design-flaw | medium |
