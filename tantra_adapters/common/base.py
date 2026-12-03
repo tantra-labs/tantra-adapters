@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import functools
 import http.client
 import time
 import urllib.error
 from collections.abc import Callable
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 from tantra_adapters.common.auth import SessionState
 from tantra_adapters.common.config import BrokerCredentials
 from tantra_adapters.common.idempotency import AmbiguousOrderError, tag_matches_client_order_id
+from tantra_adapters.common.live_gate import (
+    guard_live_order,
+    live_orders_enabled,
+    warn_live_enabled,
+)
 from tantra_adapters.common.logging import log_call_summary, redact_payload
 from tantra_adapters.common.models import Order, OrderRequest, Tick
 from tantra_adapters.common.parse import (
@@ -30,6 +36,22 @@ _AMBIGUOUS_TRANSPORT_ERRORS = (
     TimeoutError,
 )
 _AMBIGUOUS_HTTP_STATUSES = frozenset({502, 504})
+_GATED_METHODS = ("place_order", "cancel_order", "modify_order")
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _gated(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Wrap an order-mutating method so it fails closed without the live opt-in."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        adapter: Any = args[0]
+        guard_live_order(type(adapter).__name__, adapter._live_orders_enabled)
+        return fn(*args, **kwargs)
+
+    return wrapper
 
 
 class BaseRestAdapter:
@@ -48,6 +70,13 @@ class BaseRestAdapter:
     #: Broker data-socket URL; subclasses that support tick streaming set this.
     ws_url: str | None = None
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for name in _GATED_METHODS:
+            method = cls.__dict__.get(name)
+            if callable(method):
+                setattr(cls, name, _gated(method))
+
     def __init__(
         self,
         transport: HttpTransport | None = None,
@@ -62,7 +91,12 @@ class BaseRestAdapter:
         retry_max_delay: float = 8.0,
         session: SessionState | None = None,
         token_refresh: Callable[[], None] | None = None,
+        allow_live: bool | None = None,
     ) -> None:
+        #: Live-order opt-in (root gap 0013): explicit flag, else env var.
+        self._live_orders_enabled = live_orders_enabled(allow_live)
+        if self._live_orders_enabled:
+            warn_live_enabled(type(self).__name__)
         transport = transport or PooledHttpTransport()
         if retry and not isinstance(transport, RetryTransport):
             transport = RetryTransport(
