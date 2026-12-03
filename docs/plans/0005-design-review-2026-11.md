@@ -32,7 +32,7 @@ Python adapters send no tag/algo id and ignore TIF/product on 5 of 7 brokers; Ru
 | [0012](../gaps/0012-instrument-resolution-and-tokens.md) | Raw broker identifiers leak through the ACL; no instrument master | design-flaw | high |
 | ~~0013~~ (closed `64cf83f`) | Missing data fabricated as zero | design-flaw | high |
 | [0014](../gaps/0014-session-expiry-and-refresh.md) | Session expiry hardcoded; unlocked refresh; unofficial login | design-flaw | medium |
-| [0015](../gaps/0015-credential-redaction.md) | Secrets are plain `str`; no redaction | design-flaw | medium |
+| 0015 *(closed 2026-12-03, `9360b1c`)* | Secrets are plain `str`; no redaction | design-flaw | medium |
 | [0016](../gaps/0016-timestamp-normalisation.md) | Naive datetimes and mixed IST/UTC | design-flaw | medium |
 | [0017](../gaps/0017-tick-stream-resilience.md) | Tick streaming lacks reconnect/resubscribe/backpressure | design-flaw | medium |
 | [0018](../gaps/0018-proactive-rate-limiting.md) | Rate limiting reactive only, not per API key | design-flaw | medium |

@@ -14,7 +14,6 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | [0011](0011-live-order-gate.md) | Python live order path un-gated | high | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0012](0012-instrument-resolution-and-tokens.md) | Raw broker identifiers leak through the ACL; no instrument master | high | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0014](0014-session-expiry-and-refresh.md) | Session expiry hardcoded; unlocked refresh; unofficial login | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
-| [0015](0015-credential-redaction.md) | Secrets are plain `str`; no redaction in repr/dump/exceptions | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0016](0016-timestamp-normalisation.md) | Naive datetimes and mixed IST/UTC | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0017](0017-tick-stream-resilience.md) | Tick streaming lacks reconnect/resubscribe/backpressure | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
 | [0018](0018-proactive-rate-limiting.md) | Rate limiting reactive only, not per API key | medium | open | [0005](../plans/0005-design-review-2026-11.md) |
@@ -23,6 +22,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Closed In |
 |---|-------|-----------|
+| 0015 | Secrets were plain `str`; no redaction in repr/dump/exceptions | Closed 2026-12-03 (`9360b1c`): `SecretStr` credential fields (`validate_assignment`), redacted `SessionState` repr, `BrokerApiError`/`_require` messages scrubbed via `logging.redact_payload`, `BrokerCredentials.from_env` (`TANTRA_<BROKER>_<FIELD>`, `_FILE` precedence) + `AdapterConfig.load` (env over TOML), `from_toml` rejects group/world-accessible files holding real secrets. Tests `test_credential_redaction.py`; `pytest` 305, `mypy --strict`, `ruff`. |
 | 0001 | Missing broker contract tests for angelone, upstox, fyers, kotak, iifl | plan 0002 Phase A — `tests/test_{angelone,upstox,fyers,kotak,iifl}.py` mirroring `test_dhan.py` (`MockTransport` canned payloads; exact `Decimal` assertions; error paths), `2026-11-13` |
 | 0002 | `get_bars` returns a single `Quote` stub instead of OHLCV history (6 of 7 brokers) | plan 0002 Phase A — real historical-candle endpoints per broker (`dhan` charts, `angelone` historical, `upstox` historical-candle, `fyers` history, `kotak` historical, `iifl` historical) returning `list[Bar]` honoring `interval`/`days`, `2026-11-13` |
 | 0003 | `cancel_order` fabricates an `Order` without parsing the broker response (all 7 brokers) | plan 0002 Phase A — every adapter parses its cancel response body into the canonical `Order` (order id + status), `2026-11-13` |
