@@ -59,7 +59,8 @@ def _base32_decode(secret: str) -> bytes:
     for char in cleaned:
         index = alphabet.find(char)
         if index == -1:
-            raise ValueError(f"invalid Base32 TOTP secret character: {char!r}")
+            # Never echo the character: it is part of the secret.
+            raise ValueError("invalid Base32 character in TOTP secret")
         bits += f"{index:05b}"
     padding = (-len(bits)) % 8
     bits += "0" * padding
