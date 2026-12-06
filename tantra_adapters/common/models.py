@@ -8,12 +8,19 @@ into and out of these types only — no broker-specific structure leaks outward.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
+from tantra_adapters.common.errors import UnsupportedOrderParameter
 from tantra_adapters.common.parse import as_decimal, non_negative_decimal
+
+
+def _require_aware(ts: datetime | None, field_name: str) -> None:
+    if ts is not None and ts.tzinfo is None:
+        raise ValueError(f"{field_name} must be timezone-aware (UTC); got naive {ts!r}")
 
 
 class OrderSide(StrEnum):
@@ -52,6 +59,34 @@ class OrderStatus(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class OrderWireMap:
+    """Declarative broker order-parameter wire translation table."""
+
+    broker: str
+    order_types: Mapping[OrderType, str]
+    products: Mapping[ProductType, str]
+    time_in_force: Mapping[TimeInForce, str]
+
+    def map_order_type(self, order_type: OrderType) -> str:
+        mapped = self.order_types.get(order_type)
+        if mapped is None:
+            raise UnsupportedOrderParameter(self.broker, "order_type", order_type)
+        return mapped
+
+    def map_product(self, product_type: ProductType) -> str:
+        mapped = self.products.get(product_type)
+        if mapped is None:
+            raise UnsupportedOrderParameter(self.broker, "product_type", product_type)
+        return mapped
+
+    def map_tif(self, tif: TimeInForce) -> str:
+        mapped = self.time_in_force.get(tif)
+        if mapped is None:
+            raise UnsupportedOrderParameter(self.broker, "time_in_force", tif)
+        return mapped
+
+
+@dataclass(frozen=True, slots=True)
 class Quote:
     """Last-traded market quote for one instrument."""
 
@@ -70,6 +105,7 @@ class Quote:
         if not last_price.is_finite() or last_price <= 0:
             raise ValueError(f"last_price must be a positive finite decimal, got {last_price}")
         object.__setattr__(self, "last_price", last_price)
+        _require_aware(self.timestamp, "Quote.timestamp")
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +122,7 @@ class Bar:
     volume: int | None = None
 
     def __post_init__(self) -> None:
+        _require_aware(self.ts, "Bar.ts")
         object.__setattr__(self, "open", as_decimal(self.open))
         object.__setattr__(self, "high", as_decimal(self.high))
         object.__setattr__(self, "low", as_decimal(self.low))
@@ -110,6 +147,7 @@ class Tick:
     ask: Decimal | None = None
 
     def __post_init__(self) -> None:
+        _require_aware(self.ts, "Tick.ts")
         last_price = as_decimal(self.last_price)
         if not last_price.is_finite() or last_price <= 0:
             raise ValueError(f"last_price must be a positive finite decimal, got {last_price}")
@@ -165,6 +203,7 @@ class Order:
     meta: dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        _require_aware(self.ts, "Order.ts")
         object.__setattr__(self, "quantity", as_decimal(self.quantity))
         object.__setattr__(
             self, "filled_quantity", non_negative_decimal(self.filled_quantity, "filled_quantity")

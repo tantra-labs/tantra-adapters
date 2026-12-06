@@ -7,12 +7,13 @@ payload can never smuggle binary floating point into a financial field.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta, timezone
+from collections.abc import Callable, Mapping
+from datetime import UTC, date, datetime, tzinfo
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from zoneinfo import ZoneInfo
 
-_IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+IST = ZoneInfo("Asia/Kolkata")
 
 
 class MissingBrokerField(ValueError):
@@ -30,6 +31,18 @@ class InstrumentNotFound(LookupError):
     def __init__(self, instrument: str) -> None:
         self.instrument = instrument
         super().__init__(f"broker response has no data for instrument {instrument!r}")
+
+
+def split_instrument(instrument: str) -> tuple[str, str]:
+    """Split canonical ``<EXCHANGE>:<SYMBOL>`` into ``(EXCHANGE, SYMBOL)``."""
+    if ":" not in instrument:
+        raise ValueError(f"instrument must be <EXCHANGE>:<SYMBOL>, got {instrument!r}")
+    exchange, symbol = instrument.split(":", maxsplit=1)
+    exch = exchange.strip().upper()
+    sym = symbol.strip()
+    if not exch or not sym:
+        raise ValueError(f"instrument must be <EXCHANGE>:<SYMBOL>, got {instrument!r}")
+    return exch, sym
 
 
 def _present(value: object) -> bool:
@@ -147,35 +160,41 @@ def non_negative_decimal(value: Decimal | int | str, field: str) -> Decimal:
     return d
 
 
-def as_iso_ts(value: str | None) -> datetime | None:
-    """Parse an ISO-8601 timestamp (with or without timezone) to UTC."""
-    if not value:
+def parse_ts(value: object, *, naive_tz: tzinfo = IST) -> datetime | None:
+    """Parse a broker timestamp into timezone-aware UTC ``datetime``.
+
+    Supports ``datetime`` objects, ISO-8601 strings (including trailing ``Z``),
+    and ``"YYYY-MM-DD HH:MM:SS"``. Naive timestamps are assumed to be in
+    ``naive_tz`` (defaults to IST ``Asia/Kolkata``) and converted to UTC.
+    """
+    if value is None or value == "":
         return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise ValueError(f"invalid ISO timestamp: {value!r}") from exc
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value).strip().replace("Z", "+00:00")
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            try:
+                parsed = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+            except ValueError as exc:
+                raise ValueError(f"invalid broker timestamp: {value!r}") from exc
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
+        parsed = parsed.replace(tzinfo=naive_tz)
     return parsed.astimezone(UTC)
 
 
 def parse_broker_ts(value: object) -> datetime | None:
-    """Parse a broker candle timestamp (ISO-8601 or ``"YYYY-MM-DD HH:MM:SS"``).
+    """Alias for :func:`parse_ts` with IST default for naive broker candle times."""
+    return parse_ts(value, naive_tz=IST)
 
-    Naive timestamps are treated as Indian Standard Time (UTC+05:30), matching
-    how Indian exchanges report candle times; the result is UTC.
-    """
-    if value is None:
-        return None
-    text = str(value).strip().replace("Z", "+00:00")
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        try:
-            parsed = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
-        except ValueError as exc:
-            raise ValueError(f"invalid broker timestamp: {value!r}") from exc
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=_IST)
-    return parsed.astimezone(UTC)
+
+def today_ist(clock: Callable[[], datetime] | None = None) -> date:
+    """Return the current calendar date in IST using an injected clock."""
+    now = clock() if clock is not None else datetime.now(UTC)
+    if now.tzinfo is None:
+        raise ValueError("clock must return a timezone-aware datetime")
+    return now.astimezone(IST).date()

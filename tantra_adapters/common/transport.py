@@ -1,10 +1,10 @@
 """HTTP transports: production (urllib + pooled keep-alive), retry, and deterministic mock.
 
 Phase B (plan 0004) adds :class:`PooledHttpTransport`, a keep-alive
-``http.client`` transport that reuses one connection per host. Phase A adds
-:class:`RetryTransport`, a bounded ``429`` backoff/retry wrapper. Non-idempotent
-requests (``idempotent=False``, e.g. ``POST`` order placement) are never
-automatically retried on connection drops, timeouts, or ``429``.
+``http.client`` transport that reuses one connection per host, with optional
+``proxy_url`` and ``source_address`` binding for SEBI static-egress IP compliance.
+Non-idempotent requests (``idempotent=False``, e.g. ``POST`` order placement) are
+never automatically retried on connection drops, timeouts, or ``429``.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from decimal import Decimal
 from email.message import Message
 from typing import Any
 
+from tantra_adapters.common.errors import BrokerApiError
 from tantra_adapters.common.protocols import HttpTransport
 
 #: Lower-cased response headers as a plain dict.
@@ -34,12 +35,7 @@ Responses = dict[str, Response | list[Response]]
 
 
 def _decode_json(raw: bytes) -> Any:
-    """Decode a broker response body with ``parse_float=decimal.Decimal``.
-
-    Numeric JSON values never pass through binary ``float``. Non-JSON bodies
-    (plain-text error pages, empty bodies) are returned as text instead of
-    raising, so ``429``/``401`` handling can still read the status code.
-    """
+    """Decode a broker response body with ``parse_float=decimal.Decimal``."""
     text = raw.decode("utf-8", errors="replace")
     if not text.strip():
         return text
@@ -54,6 +50,16 @@ def _headers_map(headers: Message | None) -> ResponseHeaders:
     if headers is None:
         return {}
     return {str(key).lower(): str(value) for key, value in headers.items()}
+
+
+def _normalize_source_address(
+    source_address: tuple[str, int] | str | None,
+) -> tuple[str, int] | None:
+    if source_address is None:
+        return None
+    if isinstance(source_address, tuple):
+        return source_address
+    return (source_address, 0)
 
 
 class _KeepAliveHTTPConnection(http.client.HTTPConnection):
@@ -77,10 +83,17 @@ class _KeepAliveHTTPSConnection(http.client.HTTPSConnection):
 class UrllibTransport:
     """Standard-library HTTP transport (no external dependencies)."""
 
-    def __init__(self, timeout: float = 15.0) -> None:
+    def __init__(
+        self,
+        timeout: float = 15.0,
+        *,
+        proxy_url: str | None = None,
+        source_address: tuple[str, int] | str | None = None,
+    ) -> None:
         self.timeout = timeout
-        #: Lower-cased headers of the most recent response (read by
-        #: :class:`RetryTransport` for ``Retry-After``).
+        self.proxy_url = proxy_url
+        self.source_address = _normalize_source_address(source_address)
+        #: Lower-cased headers of the most recent response.
         self.last_headers: ResponseHeaders = {}
 
     def request(
@@ -100,8 +113,14 @@ class UrllibTransport:
         if payload is not None:
             body = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+        handlers: list[urllib.request.BaseHandler] = []
+        if self.proxy_url:
+            handlers.append(
+                urllib.request.ProxyHandler({"http": self.proxy_url, "https": self.proxy_url})
+            )
+        opener = urllib.request.build_opener(*handlers)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with opener.open(request, timeout=self.timeout) as response:
                 raw = response.read()
                 self.last_headers = _headers_map(response.headers)
                 return response.status, _decode_json(raw)
@@ -113,16 +132,23 @@ class UrllibTransport:
 class PooledHttpTransport:
     """Keep-alive ``http.client`` transport reusing one connection per host.
 
-    Stale-connection retry occurs ONLY for idempotent requests
-    (``idempotent=True``). Non-idempotent requests (``idempotent=False``) fail
-    immediately after a single attempt so live orders are never sent twice.
+    Supports ``proxy_url`` (HTTP/HTTPS CONNECT tunnel) and ``source_address``
+    for static-egress IP compliance (SEBI retail algo framework).
     """
 
-    def __init__(self, timeout: float = 15.0, max_connections: int = 8) -> None:
+    def __init__(
+        self,
+        timeout: float = 15.0,
+        max_connections: int = 8,
+        *,
+        proxy_url: str | None = None,
+        source_address: tuple[str, int] | str | None = None,
+    ) -> None:
         self.timeout = timeout
         self.max_connections = max_connections
+        self.proxy_url = proxy_url
+        self.source_address = _normalize_source_address(source_address)
         self._connections: dict[tuple[str, str, int], http.client.HTTPConnection] = {}
-        #: Lower-cased headers of the most recent response (``Retry-After``).
         self.last_headers: ResponseHeaders = {}
 
     def close(self) -> None:
@@ -133,9 +159,39 @@ class PooledHttpTransport:
         self._connections.clear()
 
     def _new_connection(self, scheme: str, host: str, port: int) -> http.client.HTTPConnection:
+        if self.proxy_url:
+            proxy = urllib.parse.urlsplit(self.proxy_url)
+            proxy_host = proxy.hostname or ""
+            proxy_port = proxy.port or (443 if proxy.scheme == "https" else 80)
+            if scheme == "https":
+                conn: http.client.HTTPConnection = _KeepAliveHTTPSConnection(
+                    proxy_host,
+                    port=proxy_port,
+                    timeout=self.timeout,
+                    source_address=self.source_address,
+                )
+            else:
+                conn = _KeepAliveHTTPConnection(
+                    proxy_host,
+                    port=proxy_port,
+                    timeout=self.timeout,
+                    source_address=self.source_address,
+                )
+            conn.set_tunnel(host, port)
+            return conn
         if scheme == "https":
-            return _KeepAliveHTTPSConnection(host, port=port, timeout=self.timeout)
-        return _KeepAliveHTTPConnection(host, port=port, timeout=self.timeout)
+            return _KeepAliveHTTPSConnection(
+                host,
+                port=port,
+                timeout=self.timeout,
+                source_address=self.source_address,
+            )
+        return _KeepAliveHTTPConnection(
+            host,
+            port=port,
+            timeout=self.timeout,
+            source_address=self.source_address,
+        )
 
     def _get_connection(self, scheme: str, host: str, port: int) -> http.client.HTTPConnection:
         key = (scheme, host, port)
@@ -186,7 +242,6 @@ class PooledHttpTransport:
                 self.last_headers = _headers_map(response.headers)
                 return response.status, _decode_json(raw)
             except (http.client.HTTPException, OSError) as exc:
-                # Drop the broken/stale connection; only idempotent calls retry.
                 self._drop_connection(scheme, host, port)
                 last_error = exc
         assert last_error is not None
@@ -194,11 +249,7 @@ class PooledHttpTransport:
 
 
 class RetryTransport:
-    """Bounded ``429`` backoff/retry wrapper around any :class:`HttpTransport`.
-
-    Non-idempotent calls (``idempotent=False``) execute at most once and never
-    retry on ``429``.
-    """
+    """Bounded ``429`` backoff/retry wrapper around any :class:`HttpTransport`."""
 
     def __init__(
         self,
@@ -217,7 +268,6 @@ class RetryTransport:
         self.jitter = jitter
         self._sleep = sleep
         self._random = random_source or random.Random()
-        #: Requests made for the most recent call (observability/audit).
         self.last_request_attempts = 1
 
     def close(self) -> None:
@@ -242,7 +292,6 @@ class RetryTransport:
         if retry_after is not None:
             return min(retry_after, self.max_delay)
         exponential = min(self.base_delay * (2.0**attempt), self.max_delay)
-        # ``random()`` returns [0.0, 1.0); scale to [0, jitter) seconds.
         return exponential + self._random.random() * self.jitter
 
     def request(
@@ -271,8 +320,6 @@ class RetryTransport:
                 break
             self._sleep(self._delay(attempts - 1))
         self.last_request_attempts = attempts
-        from tantra_adapters.common.base import BrokerApiError
-
         raise BrokerApiError(429, last_body)
 
 
@@ -291,7 +338,6 @@ class MockTransport:
         }
         self.history: list[tuple[str, str, dict[str, Any] | None, dict[str, str]]] = []
         self.idempotent_history: list[bool] = []
-        #: Lower-cased response headers of the most recent canned response.
         self.last_headers: ResponseHeaders = {}
 
     def request(
@@ -377,4 +423,4 @@ class MockWebSocketTransport:
         self._open = False
 
     def on_message(self, callback: object) -> None:
-        del callback  # the adapter's streaming loop owns frame dispatch
+        del callback

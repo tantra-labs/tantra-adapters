@@ -16,7 +16,7 @@ plans 0003 and 0004.
 
 | # | Title | Target Scope | Status |
 |---|-------|--------------|--------|
-| [0005](0005-design-review-2026-11.md) | tantra-adapters design review (2026-11): safe order path, broker-contract conformance & ACL hygiene | `tantra-adapters` (gaps 0008–0018) | Proposed |
+| [0005](0005-design-review-2026-11.md) | tantra-adapters design review (2026-11): safe order path, broker-contract conformance & ACL hygiene | `tantra-adapters` (gaps 0008–0019) | In Progress (`0008`, `0009`, `0011`–`0018` closed; `0019` partial / `0010` deferred to Wave 4) |
 
 ## Implemented Plans
 

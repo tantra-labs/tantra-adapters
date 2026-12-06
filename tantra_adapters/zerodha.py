@@ -7,7 +7,6 @@ exact ``Decimal`` values (the transport decodes JSON numbers with
 
 from __future__ import annotations
 
-from datetime import datetime
 from decimal import Decimal
 
 from tantra_adapters.common.base import BaseRestAdapter
@@ -20,7 +19,9 @@ from tantra_adapters.common.models import (
     OrderSide,
     OrderStatus,
     OrderType,
+    OrderWireMap,
     Position,
+    ProductType,
     Quote,
     Tick,
     TimeInForce,
@@ -29,15 +30,34 @@ from tantra_adapters.common.models import (
 from tantra_adapters.common.parse import (
     InstrumentNotFound,
     as_decimal,
-    as_iso_ts,
     json_frame,
     optional_decimal,
     optional_int,
     optional_int_value,
+    parse_ts,
     require,
     require_decimal,
     require_list,
     require_mapping,
+)
+
+_ZERODHA_WIRE_MAP = OrderWireMap(
+    broker="zerodha",
+    order_types={
+        OrderType.LIMIT: "LIMIT",
+        OrderType.MARKET: "MARKET",
+        OrderType.STOP_LIMIT: "SL",
+        OrderType.STOP_MARKET: "SL-M",
+    },
+    products={
+        ProductType.DELIVERY: "CNC",
+        ProductType.INTRADAY: "MIS",
+        ProductType.MARGIN: "MIS",
+    },
+    time_in_force={
+        TimeInForce.DAY: "DAY",
+        TimeInForce.IOC: "IOC",
+    },
 )
 
 
@@ -66,13 +86,22 @@ class ZerodhaAdapter(BaseRestAdapter):
         }
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        return list(instruments)
+        return [self.resolver.to_wire(inst, "zerodha").broker_token for inst in instruments]
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
         payload = json_frame(frame)
         ticks: list[Tick] = []
-        for instrument, data in payload.items():
-            if not isinstance(data, dict) or instrument not in instruments:
+        for raw_key, data in payload.items():
+            if not isinstance(data, dict):
+                continue
+            canonical = (
+                raw_key
+                if raw_key in instruments
+                else self.resolver.to_canonical(
+                    "zerodha", broker_token=str(raw_key), symbol=str(raw_key)
+                )
+            )
+            if canonical not in instruments:
                 continue
             ltp = data.get("last_price")
             if ltp is None:
@@ -80,10 +109,12 @@ class ZerodhaAdapter(BaseRestAdapter):
             depth = data.get("depth")
             buy_levels = depth.get("buy") if isinstance(depth, dict) else None
             sell_levels = depth.get("sell") if isinstance(depth, dict) else None
+            raw_ts = data.get("timestamp") or data.get("ts")
             ticks.append(
                 Tick(
-                    instrument=instrument,
+                    instrument=canonical,
                     last_price=ltp,
+                    ts=parse_ts(raw_ts) if raw_ts else None,
                     volume=data.get("volume"),
                     change=data.get("change"),
                     bid=_best_quote(buy_levels),
@@ -101,17 +132,15 @@ class ZerodhaAdapter(BaseRestAdapter):
             )
         return headers
 
-    @staticmethod
-    def _split_instrument(instrument: str) -> tuple[str, str]:
-        if ":" not in instrument:
-            raise ValueError(f"instrument must be <EXCHANGE>:<SYMBOL>, got {instrument!r}")
-        exchange, symbol = instrument.split(":", maxsplit=1)
-        return exchange.upper(), symbol
-
     def get_quote(self, instrument: str) -> Quote:
-        body = self._get("/quote", params={"i": instrument})
+        wire = self.resolver.to_wire(instrument, "zerodha")
+        body = self._get("/quote", params={"i": wire.canonical})
         quotes = body.get("data") if isinstance(body, dict) else None
-        data = quotes.get(instrument) if isinstance(quotes, dict) else None
+        data = (
+            (quotes.get(wire.canonical) or quotes.get(instrument))
+            if isinstance(quotes, dict)
+            else None
+        )
         if not isinstance(data, dict) or not data:
             raise InstrumentNotFound(instrument)
         context = f"get_quote {instrument}"
@@ -119,29 +148,31 @@ class ZerodhaAdapter(BaseRestAdapter):
         if not isinstance(ohlc, dict):
             ohlc = {}
         return Quote(
-            instrument=instrument,
+            instrument=wire.canonical,
             last_price=require_decimal(data, "last_price", context=context),
             open=optional_decimal(ohlc, "open"),
             high=optional_decimal(ohlc, "high"),
             low=optional_decimal(ohlc, "low"),
             close=optional_decimal(ohlc, "close"),
             volume=optional_int(data, "volume"),
-            timestamp=as_iso_ts(str(data["timestamp"])) if data.get("timestamp") else None,
+            timestamp=parse_ts(data["timestamp"]) if data.get("timestamp") else None,
         )
 
     def get_bars(self, instrument: str, interval: str = "day", days: int = 100) -> list[Bar]:
-        _exchange, symbol = self._split_instrument(instrument)
-        body = self._get(f"/instruments/historical/{symbol}/{interval}")
+        wire = self.resolver.to_wire(instrument, "zerodha")
+        body = self._get(f"/instruments/historical/{wire.broker_token}/{interval}")
         bars: list[Bar] = []
         bars_ctx = "get_bars"
         for candle in require_list(
             require_mapping(body, "data", context=bars_ctx), "candles", context=bars_ctx
         ):
             raw_ts, o, h, low, close, volume, *_ = candle
-            ts = datetime.fromisoformat(str(raw_ts))
+            ts = parse_ts(raw_ts)
+            if ts is None:
+                continue
             bars.append(
                 Bar(
-                    instrument=instrument,
+                    instrument=wire.canonical,
                     interval=interval,
                     ts=ts,
                     open=as_decimal(o),
@@ -155,21 +186,15 @@ class ZerodhaAdapter(BaseRestAdapter):
 
     def place_order(self, request: OrderRequest) -> Order:
         wire_tag = encode_order_tag(request, max_len=20, alphanumeric_only=True)
-        exchange, symbol = self._split_instrument(request.instrument)
-        order_type = {
-            OrderType.LIMIT: "LIMIT",
-            OrderType.MARKET: "MARKET",
-            OrderType.STOP_LIMIT: "SL",
-            OrderType.STOP_MARKET: "SL-M",
-        }[request.order_type]
+        wire = self.resolver.to_wire(request.instrument, "zerodha")
         payload = {
-            "tradingsymbol": symbol,
-            "exchange": exchange,
+            "tradingsymbol": wire.symbol,
+            "exchange": wire.exchange,
             "transaction_type": "BUY" if request.side is OrderSide.BUY else "SELL",
-            "order_type": order_type,
+            "order_type": _ZERODHA_WIRE_MAP.map_order_type(request.order_type),
             "quantity": str(request.quantity),
-            "product": "CNC" if request.product_type.value == "delivery" else "MIS",
-            "validity": "DAY" if request.time_in_force is TimeInForce.DAY else "IOC",
+            "product": _ZERODHA_WIRE_MAP.map_product(request.product_type),
+            "validity": _ZERODHA_WIRE_MAP.map_tif(request.time_in_force),
             "variety": "regular",
             "tag": wire_tag,
         }
@@ -190,7 +215,7 @@ class ZerodhaAdapter(BaseRestAdapter):
             raise ValueError(f"order submission failed: {body!r}")
         return Order(
             order_id=order_id,
-            instrument=request.instrument,
+            instrument=wire.canonical,
             side=request.side,
             quantity=request.quantity,
             filled_quantity=Decimal(0),
@@ -215,10 +240,16 @@ class ZerodhaAdapter(BaseRestAdapter):
             if raw_side not in ("BUY", "SELL"):
                 raise ValueError(f"{context}: unknown transaction_type {raw_side!r}")
             side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
+            instrument = self.resolver.to_canonical(
+                "zerodha",
+                exchange_segment=str(item.get("exchange", "")),
+                symbol=str(item.get("tradingsymbol", "")),
+                broker_token=str(item.get("instrument_token", "")),
+            )
             orders.append(
                 Order(
                     order_id=str(require(item, "order_id", context=context)),
-                    instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
+                    instrument=instrument,
                     side=side,
                     quantity=require_decimal(item, "quantity", context=context),
                     filled_quantity=require_decimal(item, "filled_quantity", context=context),
@@ -244,9 +275,15 @@ class ZerodhaAdapter(BaseRestAdapter):
             require_mapping(body, "data", context=positions_ctx), "net", context=positions_ctx
         ):
             context = positions_ctx
+            instrument = self.resolver.to_canonical(
+                "zerodha",
+                exchange_segment=str(item.get("exchange", "")),
+                symbol=str(item.get("tradingsymbol", "")),
+                broker_token=str(item.get("instrument_token", "")),
+            )
             positions.append(
                 Position(
-                    instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
+                    instrument=instrument,
                     quantity=require_decimal(item, "quantity", context=context),
                     average_price=require_decimal(item, "average_price", context=context),
                     unrealised_pnl=optional_decimal(item, "unrealised"),

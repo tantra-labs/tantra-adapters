@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import random
 import string
+from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -21,7 +22,7 @@ import pytest
 from tantra_adapters.angelone import AngelOneAdapter
 from tantra_adapters.common import BrokerApiError, MockTransport
 from tantra_adapters.common.base import BaseRestAdapter
-from tantra_adapters.common.parse import as_decimal, as_iso_ts, json_frame
+from tantra_adapters.common.parse import as_decimal, json_frame, parse_ts
 from tantra_adapters.common.transport import _decode_json
 from tantra_adapters.dhan import DhanAdapter
 from tantra_adapters.fyers import FyersAdapter
@@ -53,7 +54,7 @@ def _random_payload(rng: random.Random, depth: int = 0) -> object:
     """Generate a random JSON-able payload (strings, numbers, dicts, lists)."""
     if depth > 5:
         return rng.choice([None, True, 0, "x", "2456.70"])
-    choices = [
+    choices: list[Callable[[], object]] = [
         lambda: rng.choice(string.ascii_letters + string.digits + " ,.:/-+@#$"),
         lambda: rng.choice([None, True, False]),
         lambda: rng.choice([0, 1, -5, 10**9, 2456.7, 12.34]),  # floats on purpose
@@ -74,7 +75,7 @@ def _assert_no_float_in_financial_fields(tick: Any) -> None:
         assert value is None or isinstance(value, Decimal), f"float leaked into {field}: {value!r}"
 
 
-# --- as_decimal / as_iso_ts / json_frame --------------------------------------
+# --- as_decimal / parse_ts / json_frame ---------------------------------------
 
 
 def test_fuzz_as_decimal_only_value_or_type_error() -> None:
@@ -90,12 +91,12 @@ def test_fuzz_as_decimal_only_value_or_type_error() -> None:
         assert isinstance(result, Decimal)
 
 
-def test_fuzz_as_iso_ts_only_value_error() -> None:
+def test_fuzz_parse_ts_only_value_error() -> None:
     rng = random.Random(SEED + 1)
     for _ in range(CASES):
         value = rng.choice([_random_string(rng), None])
         try:
-            result = as_iso_ts(value)
+            result = parse_ts(value)
         except ValueError:
             continue
         assert result is None or isinstance(result, datetime)

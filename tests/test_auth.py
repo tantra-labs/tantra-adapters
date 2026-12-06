@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import SecretStr
 
 from tantra_adapters.common.auth import (
     SessionState,
@@ -12,8 +13,8 @@ from tantra_adapters.common.auth import (
     login_zerodha,
     totp_code,
 )
-from tantra_adapters.common.base import BrokerApiError
 from tantra_adapters.common.config import BrokerCredentials
+from tantra_adapters.common.errors import BrokerApiError
 from tantra_adapters.common.transport import MockTransport
 
 # RFC 6238 Appendix B test secret (Base32 of "12345678901234567890").
@@ -48,8 +49,9 @@ def test_session_state_expiry_tracking() -> None:
 def test_login_token_only_broker_requires_token() -> None:
     with pytest.raises(ValueError):
         login("dhan", MockTransport(), BrokerCredentials())
-    state = login("dhan", MockTransport(), BrokerCredentials(access_token="tok"))
+    state = login("dhan", MockTransport(), BrokerCredentials(access_token=SecretStr("tok")))
     assert state.access_token == "tok"
+    assert state.expires_at is None
 
 
 def test_login_unknown_broker_raises() -> None:
@@ -72,9 +74,9 @@ def test_zerodha_login_full_flow() -> None:
     )
     credentials = BrokerCredentials(
         api_key="kite-key",
-        api_secret="kite-secret",
+        api_secret=SecretStr("kite-secret"),
         client_id="AB1234",
-        totp_seed=RFC_SECRET,
+        totp_seed=SecretStr(RFC_SECRET),
     )
     state = login_zerodha(transport, credentials, unix_time=59)
     assert state.access_token == "kite-access-token"
@@ -90,7 +92,10 @@ def test_zerodha_login_missing_request_id_raises() -> None:
     transport = MockTransport()
     transport.add("POST", "https://kite.zerodha.com/api/login", (200, {}))
     with pytest.raises(ValueError):
-        login_zerodha(transport, BrokerCredentials(api_key="k", api_secret="s", client_id="u"))
+        login_zerodha(
+            transport,
+            BrokerCredentials(api_key="k", api_secret=SecretStr("s"), client_id="u"),
+        )
 
 
 def test_angelone_login_returns_jwt_and_feed_token() -> None:
@@ -109,8 +114,8 @@ def test_angelone_login_returns_jwt_and_feed_token() -> None:
     credentials = BrokerCredentials(
         api_key="angel-key",
         client_id="ANG001",
-        password="hunter2",
-        totp_seed=RFC_SECRET,
+        password=SecretStr("hunter2"),
+        totp_seed=SecretStr(RFC_SECRET),
     )
     state = login_angelone(transport, credentials, unix_time=59)
     assert state.access_token == "jwt-123"
@@ -124,7 +129,12 @@ def test_angelone_login_status_false_raises() -> None:
         "https://apiconnect.angelone.in/rest/auth/angelbroking/user/v1/loginByPassword",
         (200, {"status": False, "errorcode": "AB1001", "message": "invalid totp"}),
     )
-    credentials = BrokerCredentials(api_key="k", client_id="c", password="p", totp_seed=RFC_SECRET)
+    credentials = BrokerCredentials(
+        api_key="k",
+        client_id="c",
+        password=SecretStr("p"),
+        totp_seed=SecretStr(RFC_SECRET),
+    )
     with pytest.raises(BrokerApiError):
         login_angelone(transport, credentials, unix_time=59)
 
@@ -142,7 +152,9 @@ def test_upstox_login_extracts_redirect_code() -> None:
         (200, {"data": {"access_token": "upstox-token"}}),
     )
     credentials = BrokerCredentials(
-        api_key="upstox-key", api_secret="upstox-secret", totp_seed=RFC_SECRET
+        api_key="upstox-key",
+        api_secret=SecretStr("upstox-secret"),
+        totp_seed=SecretStr(RFC_SECRET),
     )
     state = login_upstox(transport, credentials, unix_time=59)
     assert state.access_token == "upstox-token"
@@ -158,6 +170,8 @@ def test_upstox_login_missing_code_raises() -> None:
     with pytest.raises(ValueError):
         login_upstox(
             transport,
-            BrokerCredentials(api_key="k", api_secret="s", totp_seed=RFC_SECRET),
+            BrokerCredentials(
+                api_key="k", api_secret=SecretStr("s"), totp_seed=SecretStr(RFC_SECRET)
+            ),
             unix_time=59,
         )

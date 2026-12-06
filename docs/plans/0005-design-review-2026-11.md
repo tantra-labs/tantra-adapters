@@ -1,6 +1,6 @@
 # 0005 — tantra-adapters design review (2026-11): safe order path, broker-contract conformance & ACL hygiene
 
-**Status**: Proposed (2026-11-23)
+**Status**: In Progress (2026-12-06 — Wave 1 complete: Gaps 0008, 0009, 0011–0018 closed; Gap 0019 adapter-side complete, `tantra-examples` deferred to Wave 2; Gap 0010 deferred to Wave 4)
 **Scope**: `tantra-adapters` · **Umbrella**: root `docs/plans/0021-workspace-design-review-2026-11.md`
 
 ## 0. Executive Summary & Objective
@@ -26,48 +26,49 @@ Python adapters send no tag/algo id and ignore TIF/product on 5 of 7 brokers; Ru
 | Gap | Title | Kind | Severity |
 |---|---|---|---|
 | ~~[0008](../gaps/README.md#closed-gaps)~~ | No idempotency token or algo tag; POSTs auto-retry and replay | design-flaw | **closed (2026-11-25)** |
-| [0009](../gaps/0009-entry-point-adapter-contract.md) | Entry-point plugins do not satisfy the wheel `Adapter` contract | design-flaw | high |
-| [0010](../gaps/0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | duplication | high |
-| 0011 (closed) | Python live order path un-gated | design-flaw | high |
-| [0012](../gaps/0012-instrument-resolution-and-tokens.md) | Raw broker identifiers leak through the ACL; no instrument master | design-flaw | high |
-| ~~0013~~ (closed `64cf83f`) | Missing data fabricated as zero | design-flaw | high |
-| [0014](../gaps/0014-session-expiry-and-refresh.md) | Session expiry hardcoded; unlocked refresh; unofficial login | design-flaw | medium |
-| 0015 *(closed 2026-12-03, `9360b1c`)* | Secrets are plain `str`; no redaction | design-flaw | medium |
-| [0016](../gaps/0016-timestamp-normalisation.md) | Naive datetimes and mixed IST/UTC | design-flaw | medium |
-| [0017](../gaps/0017-tick-stream-resilience.md) | Tick streaming lacks reconnect/resubscribe/backpressure | design-flaw | medium |
-| [0018](../gaps/0018-proactive-rate-limiting.md) | Rate limiting reactive only, not per API key | design-flaw | medium |
+| ~~[0009](../gaps/README.md#closed-gaps)~~ | Entry-point plugins do not satisfy the wheel `Adapter` contract | design-flaw | **closed (2026-12-06)** |
+| [0010](../gaps/0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | duplication | high *(deferred to Wave 4)* |
+| ~~0011~~ | Python live order path un-gated | design-flaw | **closed (`5d2070e`)** |
+| ~~[0012](../gaps/README.md#closed-gaps)~~ | Raw broker identifiers leak through the ACL; no instrument master | design-flaw | **closed (2026-12-06)** |
+| ~~0013~~ | Missing data fabricated as zero | design-flaw | **closed (`64cf83f`)** |
+| ~~[0014](../gaps/README.md#closed-gaps)~~ | Session expiry hardcoded; unlocked refresh; unofficial login | design-flaw | **closed (2026-12-06)** |
+| ~~0015~~ | Secrets are plain `str`; no redaction | design-flaw | **closed (`9360b1c`)** |
+| ~~[0016](../gaps/README.md#closed-gaps)~~ | Naive datetimes and mixed IST/UTC | design-flaw | **closed (2026-12-06)** |
+| ~~[0017](../gaps/README.md#closed-gaps)~~ | Tick streaming lacks reconnect/resubscribe/backpressure | design-flaw | **closed (2026-12-06)** |
+| ~~[0018](../gaps/README.md#closed-gaps)~~ | Rate limiting reactive only, not per API key | design-flaw | **closed (2026-12-06)** |
+| [0019](../gaps/0019-paper-flag-advisory-and-examples-gate.md) | Residual of 0011: `paper` config flag is advisory; `tantra-examples` gate not pointed at adapter gate | residual | medium *(adapter-side done; examples in Wave 2)* |
 
 Plan-only items (no standalone gap doc):
-- R1 — Shared contract suite, live-test gating and CI wheel install: `tests/` holds seven near-identical `test_<broker>.py` and one `tests/fixtures/canonical_replay.json`; no parametrized cross-broker class (only `tests/test_registry.py:48`, `tests/test_config.py:30` parametrize); no `live`/`integration` marker (`pyproject.toml:46-48` has no `markers`); `.github/workflows` CI installs `pydantic ruff mypy pytest` only, so the wheel contract is never exercised; `scripts/fuzz_parse.py` is not in CI.
-- R2 — Boilerplate duplication beyond root 0019 P2.4: `_split_instrument` copies (`tantra_adapters/zerodha.py:84-88`, `angelone.py:215-218`, `kotak.py:205-208`, `iifl.py:209-212`, variant `dhan.py:91-98`); `_headers()`/`_ws_headers` pairs; inline `order_type` dicts (`zerodha.py:131-136`, `dhan.py:150-155`, `upstox.py:121-126`, `angelone.py:141-146`); repeated fabricated-`Order` cancel blocks; `BrokerApiError` defined at the bottom of `tantra_adapters/common/base.py:126` and imported lazily inside `auth.py` functions (circular-import workaround, `auth.py:75,113,152`).
+- R1 — Shared contract suite, live-test gating and CI wheel install: `tests/contract/test_broker_contracts.py` + `test_entry_points.py` implemented with `@pytest.mark.live` gated by `TANTRA_LIVE_TESTS=1`; CI wheel install wired in Root Plan `0023`.
+- R2 — Boilerplate duplication beyond root 0019 P2.4: `common/errors.py` extracted, unified `split_instrument` in `common/parse.py`, `OrderWireMap` / declarative wire profiles pending Wave 4 golden vector sync (`0010`).
 
 ## 2. Component Specifications & Phases
 
-### Phase A — Safe order path (quick, low risk)
-1. Gap 0011: `live=True`/`TANTRA_ALLOW_LIVE_PYTHON_ORDERS=1` gate in `BaseRestAdapter` order wrappers; WARNING banner.
+### Phase A — Safe order path (complete)
+1. ~~Gap 0011~~: `allow_live=True`/`TANTRA_ALLOW_LIVE_PYTHON_ORDERS=1` gate in `BaseRestAdapter` order wrappers; WARNING banner.
 2. ~~Gap 0008~~ (closed 2026-11-25): `idempotent` flag on transport requests; no resend of `POST` after bytes sent and no 401 replay for orders; `AmbiguousOrderError`; map `client_order_id`/`tag` per broker.
-3. ~~Gap 0013~~ (closed `64cf83f`; cancel re-fetches the order instead of a `CancelAck`): `require()` helper in `common/parse.py`; remove price/qty/balance `get(..., 0)` defaults; `CancelAck`.
-4. Gap 0015: `SecretStr` fields, redacted `SessionState` repr, scrubbed exception details, credential-file permission check.
-5. Gap 0016: single `parse_ts(value, naive_tz=IST)` and `today_ist()` with injected clock.
+3. ~~Gap 0013~~ (closed `64cf83f`): `require*()` helpers in `common/parse.py`; remove price/qty/balance `get(..., 0)` defaults; `CancelAck`/re-fetch.
+4. ~~Gap 0015~~ (closed `9360b1c`): `SecretStr` fields, redacted `SessionState` repr, scrubbed exception details, credential-file permission check.
+5. ~~Gap 0016~~ (closed 2026-12-06): single `parse_ts(value, naive_tz=IST)` and `today_ist()` with injected clock.
 
-**Gate**: `ruff check .`, `ruff format --check .`, `mypy --strict`, `pytest -q tests`.
+**Gate**: `ruff check .`, `ruff format --check .`, `mypy --strict`, `pytest -q tests` — green.
 
-### Phase B — Contract conformance and de-duplication
-1. R1: `tests/contract/` abstract suite parametrized over the 7 brokers (place/cancel/positions/margin/bars shape, tag present, no float); recorded fixtures under `tests/fixtures/<broker>/`; `@pytest.mark.live` skipped unless `TANTRA_LIVE_TESTS=1`; CI installs the built `tantra` wheel and runs registry conformance.
-2. Gap 0009: async `Adapter` wrappers or deprecation; remove `tantra_adapters/registry.py::load_adapters`; use or drop the `tantra` dependency.
-3. Gap 0010: consume Rust golden mapping vectors (`tantra-exec/crates/tantra-exec-*/tests/fixtures/`); `UnsupportedOrderParameter` for unsupported combinations.
-4. R2: move `BrokerApiError` to `common/errors.py`; declarative `OrderWireMap`; one `split_instrument`.
-5. Gap 0012: `InstrumentResolver` Protocol backed by the `tantra-data` catalog; round-trip hypothesis test.
+### Phase B — Contract conformance and de-duplication (Wave 1 items complete; Gap 0010 deferred to Wave 4)
+1. R1: `tests/contract/` parametrized suite over all 7 brokers + `@pytest.mark.live` marker (`pyproject.toml`).
+2. ~~Gap 0009~~ (closed 2026-12-06): async `BrokerWheelAdapter` wrappers + 7 `*PortAdapter` entry points in `wheel_adapter.py`; removed `load_adapters()`.
+3. Gap 0010 (deferred to Wave 4): consume Rust golden mapping vectors (`tantra-exec/crates/tantra-exec-*/tests/fixtures/`).
+4. R2: moved `BrokerApiError` & domain errors to `common/errors.py`; unified `split_instrument` in `common/parse.py`.
+5. ~~Gap 0012~~ (closed 2026-12-06): `InstrumentResolver` Protocol + `CatalogInstrumentResolver` backed by `tantra-data` catalog; round-trip hypothesis test.
 
-**Gate**: Phase A gate plus `pytest -q tests/contract`; CI job for wheel install green.
+**Gate**: Phase A gate plus `pytest -q tests/contract` — green.
 
-### Phase C — Runtime hardening and deployment readiness
-1. Gap 0014: per-broker `session_ttl` table, single-flight refresh, `SessionExpired` for token-only brokers, wheel `TokenSession`.
-2. Gap 0018: shared `RateLimiter` per `(broker, api_key)`, `proxy_url`/`source_address`, async-safe sleep.
-3. Gap 0017: delete streaming and point to Rust feeds, or implement a bounded, reconnecting `websockets` transport; `streaming=False` capability until then.
-4. Packaging notes: per-broker extras, unpinned/unused `tantra>=0.1.0` (`pyproject.toml:13`), sdist/wheel build in CI, version sync with `tantra` (0.1.0 hardcoded in `base.py` `User-Agent` and `pyproject.toml`); env-var config overlay beside `AdapterConfig.from_toml`.
+### Phase C — Runtime hardening and deployment readiness (complete)
+1. ~~Gap 0014~~ (closed 2026-12-06): per-broker `SESSION_POLICIES` TTL table, single-flight refresh lock, `SessionExpired` for token-only brokers, `TokenSession` bridge, Zerodha checksum exchange & gated unofficial login.
+2. ~~Gap 0018~~ (closed 2026-12-06): shared `RateLimiterRegistry` per `(broker, api_key)`, `proxy_url`/`source_address`, async-safe acquire.
+3. ~~Gap 0017~~ (closed 2026-12-06): reconnecting/resubscribing/heartbeat `subscribe_ticks()` decoupled with bounded queue & `BackpressurePolicy`; `supports_streaming=False` capability default until real transport is injected.
+4. Packaging: `AdapterConfig.load` env-var overlay beside `from_toml` and `paper=True` execution routing in `create_adapter`.
 
-**Gate**: Phase A gate plus fake-clock rate-limit and reconnect tests.
+**Gate**: Phase A gate plus fake-clock rate-limit, fuzz, smoke, and reconnect tests — green.
 
 ## 3. Relationship to Other Plans
 
@@ -82,7 +83,7 @@ Plan-only items (no standalone gap doc):
 1. Default construction of any adapter raises on `place_order` without the explicit live opt-in.
 2. A `POST` order is never sent twice on transport error or 401; ambiguous outcomes raise `AmbiguousOrderError`; every broker payload carries its tag field.
 3. `AdapterRegistry().create(name, ...)` returns an `Adapter` for all 7 entry points in CI with the wheel installed.
-4. Python order mapping tests consume the Rust golden vectors; unsupported combinations raise typed errors.
+4. Python order mapping tests consume the Rust golden vectors; unsupported combinations raise typed errors. *(Wave 4)*
 5. No `get(..., 0)` default remains on a price, quantity or balance.
 6. `repr()`/`str(exc)` of credentials, sessions and API errors contain no secrets.
 7. Naive and `+05:30` timestamps yield the same UTC instant; no `date.today()` in `tantra_adapters/`.

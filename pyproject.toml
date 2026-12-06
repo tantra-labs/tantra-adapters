@@ -19,16 +19,17 @@ dev = [
     "pytest>=8.0.0",
     "ruff>=0.4.0",
     "mypy>=1.8.0",
+    "hypothesis>=6.100.0",
 ]
 
 [project.entry-points."tantra.adapters"]
-dhan = "tantra_adapters.dhan:DhanAdapter"
-zerodha = "tantra_adapters.zerodha:ZerodhaAdapter"
-angelone = "tantra_adapters.angelone:AngelOneAdapter"
-upstox = "tantra_adapters.upstox:UpstoxAdapter"
-fyers = "tantra_adapters.fyers:FyersAdapter"
-kotak = "tantra_adapters.kotak:KotakAdapter"
-iifl = "tantra_adapters.iifl:IIFLAdapter"
+dhan = "tantra_adapters.wheel_adapter:DhanPortAdapter"
+zerodha = "tantra_adapters.wheel_adapter:ZerodhaPortAdapter"
+angelone = "tantra_adapters.wheel_adapter:AngelOnePortAdapter"
+upstox = "tantra_adapters.wheel_adapter:UpstoxPortAdapter"
+fyers = "tantra_adapters.wheel_adapter:FyersPortAdapter"
+kotak = "tantra_adapters.wheel_adapter:KotakPortAdapter"
+iifl = "tantra_adapters.wheel_adapter:IIFLPortAdapter"
 
 [tool.setuptools.packages.find]
 include = ["tantra_adapters*"]
@@ -36,6 +37,9 @@ include = ["tantra_adapters*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "live: live broker integration tests (skipped unless TANTRA_LIVE_TESTS=1)",
+]
 
 [tool.ruff]
 line-length = 100

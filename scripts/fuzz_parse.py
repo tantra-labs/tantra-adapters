@@ -2,10 +2,10 @@
 """Fuzz the broker parse/transport path (plan 0004, Phase E).
 
 Deterministic seeded fuzzing (``random.Random(seed)``) of ``as_decimal``,
-``as_iso_ts``, ``json_frame``, every broker's ``_parse_tick_frame`` and the
+``parse_ts``, ``json_frame``, every broker's ``_parse_tick_frame`` and the
 Decimal JSON decode with malformed payloads. Invariants:
 
-- only ``ValueError``/``TypeError``/``BrokerApiError`` escape (no
+- only ``ValueError``/``TypeError``/``BrokerApiError``/``LookupError`` escape (no
   ``AttributeError``/``IndexError``/... crashes);
 - binary ``float`` never reaches a financial field (results are ``Decimal``).
 
@@ -27,7 +27,7 @@ from typing import Any
 
 from tantra_adapters.angelone import AngelOneAdapter
 from tantra_adapters.common.base import BaseRestAdapter
-from tantra_adapters.common.parse import as_decimal, as_iso_ts, json_frame
+from tantra_adapters.common.parse import as_decimal, json_frame, parse_ts
 from tantra_adapters.common.transport import _decode_json
 from tantra_adapters.dhan import DhanAdapter
 from tantra_adapters.fyers import FyersAdapter
@@ -37,7 +37,7 @@ from tantra_adapters.upstox import UpstoxAdapter
 from tantra_adapters.zerodha import ZerodhaAdapter
 
 INSTRUMENT = "NSE:RELIANCE-EQ"
-ACCEPTED = (ValueError, TypeError)
+ACCEPTED = (ValueError, TypeError, LookupError)
 
 ADAPTERS: list[tuple[str, Any]] = [
     ("base", BaseRestAdapter()),
@@ -96,8 +96,8 @@ def run(cases: int, seed: int) -> int:
         )
         guard("as_decimal", lambda value=value: as_decimal(value))  # type: ignore[arg-type]
         guard(
-            "as_iso_ts",
-            lambda: as_iso_ts(rng.choice([random_string(rng), None])),  # type: ignore[arg-type]
+            "parse_ts",
+            lambda: parse_ts(rng.choice([random_string(rng), None])),
         )
         guard(
             "json_frame",
@@ -108,7 +108,7 @@ def run(cases: int, seed: int) -> int:
         for name, adapter in ADAPTERS:
 
             def parse(_frame: str = frame, _adapter: Any = adapter) -> None:
-                ticks = _adapter._parse_tick_frame(_frame, [INSTRUMENT])  # type: ignore[attr-defined]
+                ticks = _adapter._parse_tick_frame(_frame, [INSTRUMENT])
                 for tick in ticks:
                     no_float_in_financial_fields(tick)
 

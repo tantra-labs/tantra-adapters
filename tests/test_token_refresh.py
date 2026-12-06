@@ -1,17 +1,11 @@
-"""Phase C (plan 0004): per-broker token expiry tracking and ``401`` refresh.
-
-``BaseRestAdapter`` reuses :class:`SessionState` for token-expiry tracking:
-it refreshes *before* the request when the session has expired, and retries
-exactly once when the broker answers ``401`` (the token may have been rotated
-server-side). ``build_refresh`` turns a broker's login flow into the
-zero-argument callback the adapter invokes.
-"""
+"""Phase C (plan 0004): per-broker token expiry tracking and ``401`` refresh."""
 
 from __future__ import annotations
 
 import time
 
 import pytest
+from pydantic import SecretStr
 
 from tantra_adapters.common import BrokerApiError, MockTransport, SessionState, build_refresh
 from tantra_adapters.common.config import BrokerCredentials
@@ -34,7 +28,7 @@ def _adapter_with_refresh(
 
     def _refresh() -> None:
         refresh_count[0] += 1
-        adapter.credentials.access_token = f"fresh-{refresh_count[0]}"
+        adapter.credentials.access_token = SecretStr(f"fresh-{refresh_count[0]}")
         adapter.session = SessionState(
             access_token=adapter.credentials.access_token.get_secret_value(), expires_at=future
         )
@@ -42,7 +36,7 @@ def _adapter_with_refresh(
     # A valid session (expiry far in the future): no preemptive refresh.
     adapter = DhanAdapter(
         transport=transport,
-        credentials=BrokerCredentials(access_token=initial_token),
+        credentials=BrokerCredentials(access_token=SecretStr(initial_token)),
         session=SessionState(access_token=initial_token, expires_at=future),
     )
     adapter.token_refresh = _refresh
@@ -125,9 +119,9 @@ def test_build_refresh_reruns_login_and_mutates_state() -> None:
     )
     credentials = BrokerCredentials(
         api_key="kite-key",
-        api_secret="kite-secret",
+        api_secret=SecretStr("kite-secret"),
         client_id="AB1234",
-        totp_seed="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        totp_seed=SecretStr("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"),
     )
     session = SessionState(access_token="stale-token", expires_at=0)
     refresh = build_refresh("zerodha", transport, credentials, session)

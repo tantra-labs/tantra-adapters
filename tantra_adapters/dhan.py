@@ -14,9 +14,12 @@ from tantra_adapters.common.models import (
     OrderSide,
     OrderStatus,
     OrderType,
+    OrderWireMap,
     Position,
+    ProductType,
     Quote,
     Tick,
+    TimeInForce,
     client_order_id_meta,
 )
 from tantra_adapters.common.parse import (
@@ -26,11 +29,30 @@ from tantra_adapters.common.parse import (
     json_frame,
     optional_decimal,
     optional_int,
-    parse_broker_ts,
+    parse_ts,
     require,
     require_decimal,
     require_list,
     require_mapping,
+)
+
+_DHAN_WIRE_MAP = OrderWireMap(
+    broker="dhan",
+    order_types={
+        OrderType.LIMIT: "LIMIT",
+        OrderType.MARKET: "MARKET",
+        OrderType.STOP_LIMIT: "SL",
+        OrderType.STOP_MARKET: "SL_M",
+    },
+    products={
+        ProductType.DELIVERY: "CNC",
+        ProductType.INTRADAY: "INTRADAY",
+        ProductType.MARGIN: "MARGIN",
+    },
+    time_in_force={
+        TimeInForce.DAY: "DAY",
+        TimeInForce.IOC: "IOC",
+    },
 )
 
 
@@ -47,11 +69,6 @@ def _dhan_interval(interval: str) -> str:
     }.get(interval, interval)
 
 
-def _dhan_symbol(instrument: str) -> str:
-    """The Dhan-native security id for a canonical instrument."""
-    return instrument.split(":", maxsplit=1)[-1]
-
-
 class DhanAdapter(BaseRestAdapter):
     """REST adapter for the Dhan v2 API (DhanHQ)."""
 
@@ -62,7 +79,7 @@ class DhanAdapter(BaseRestAdapter):
         return {"access-token": self.credentials.access_token.get_secret_value()}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        return [_dhan_symbol(instrument) for instrument in instruments]
+        return [self.resolver.to_wire(inst, "dhan").broker_token for inst in instruments]
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
         payload = json_frame(frame)
@@ -73,12 +90,23 @@ class DhanAdapter(BaseRestAdapter):
                 continue
             symbol = item.get("securityId") or item.get("tradingSymbol")
             instrument = instrument_for_symbol(symbol, instruments)
+            if instrument is None and symbol:
+                resolved = self.resolver.to_canonical(
+                    "dhan",
+                    exchange_segment=str(item.get("exchangeSegment", "")),
+                    symbol=str(item.get("tradingSymbol", "")),
+                    broker_token=str(symbol),
+                )
+                if resolved in instruments:
+                    instrument = resolved
             if instrument is None or item.get("ltp") is None:
                 continue
+            raw_ts = item.get("timestamp") or item.get("ltt") or item.get("ts")
             ticks.append(
                 Tick(
                     instrument=instrument,
                     last_price=item["ltp"],
+                    ts=parse_ts(raw_ts) if raw_ts else None,
                     volume=item.get("volume"),
                     bid=item.get("bid"),
                     ask=item.get("ask"),
@@ -94,35 +122,29 @@ class DhanAdapter(BaseRestAdapter):
             headers["client-id"] = self.credentials.client_id
         return headers
 
-    @staticmethod
-    def _exchange_segment(instrument: str) -> tuple[str, str]:
-        if ":" not in instrument:
-            raise ValueError(f"instrument must be <EXCHANGE>:<SYMBOL>, got {instrument!r}")
-        exchange, symbol = instrument.split(":", maxsplit=1)
-        segment = {"NSE": "NSE_EQ", "BSE": "BSE_EQ", "NFO": "NSE_FNO", "MCX": "MCX_COMM"}[
-            exchange.upper()
-        ]
-        return segment, symbol
-
     def get_quote(self, instrument: str) -> Quote:
-        _, symbol = self._exchange_segment(instrument)
-        body = self._get(f"/v2/marketfeed/ltp/{symbol}")
+        wire = self.resolver.to_wire(instrument, "dhan")
+        body = self._get(f"/v2/marketfeed/ltp/{wire.broker_token}")
         ltp_map = body.get("ltp") if isinstance(body, dict) else None
-        if not isinstance(ltp_map, dict) or ltp_map.get(symbol) in (None, ""):
+        raw_ltp = (
+            (ltp_map.get(wire.broker_token) or ltp_map.get(wire.symbol))
+            if isinstance(ltp_map, dict)
+            else None
+        )
+        if raw_ltp in (None, ""):
             raise InstrumentNotFound(instrument)
-        last_price = as_decimal(ltp_map[symbol])
-        return Quote(instrument=instrument, last_price=last_price)
+        return Quote(instrument=wire.canonical, last_price=as_decimal(raw_ltp))
 
     def get_bars(self, instrument: str, interval: str = "1D", days: int = 100) -> list[Bar]:
         """Fetch historical OHLCV candles from Dhan's charting endpoint."""
-        segment, symbol = self._exchange_segment(instrument)
+        wire = self.resolver.to_wire(instrument, "dhan")
         resolution = _dhan_interval(interval)
         from_date, to_date = self._bars_range(days)
         body = self._get(
             "/v2/charts/historical",
             params={
-                "securityId": symbol,
-                "exchangeSegment": segment,
+                "securityId": wire.broker_token,
+                "exchangeSegment": wire.exchange_segment,
                 "instrument": "EQUITY",
                 "interval": resolution,
                 "fromDate": from_date,
@@ -132,12 +154,12 @@ class DhanAdapter(BaseRestAdapter):
         bars: list[Bar] = []
         for candle in require_list(body, "data", context="get_bars"):
             raw_ts = candle.get("timestamp") or candle.get("candleTime")
-            ts = parse_broker_ts(raw_ts) if raw_ts else None
+            ts = parse_ts(raw_ts) if raw_ts else None
             if ts is None:
                 continue
             bars.append(
                 Bar(
-                    instrument=instrument,
+                    instrument=wire.canonical,
                     interval=interval,
                     ts=ts,
                     open=require_decimal(candle, "open", context="get_bars"),
@@ -151,20 +173,14 @@ class DhanAdapter(BaseRestAdapter):
 
     def place_order(self, request: OrderRequest) -> Order:
         wire_tag = encode_order_tag(request, max_len=30, alphanumeric_only=True)
-        segment, symbol = self._exchange_segment(request.instrument)
-        order_type = {
-            OrderType.LIMIT: "LIMIT",
-            OrderType.MARKET: "MARKET",
-            OrderType.STOP_LIMIT: "SL",
-            OrderType.STOP_MARKET: "SL_M",
-        }[request.order_type]
+        wire = self.resolver.to_wire(request.instrument, "dhan")
         payload = {
             "transactionType": "BUY" if request.side is OrderSide.BUY else "SELL",
-            "exchangeSegment": segment,
-            "productType": "CNC" if request.product_type.value == "delivery" else "INTRADAY",
-            "orderType": order_type,
-            "validity": "DAY",
-            "securityId": symbol,
+            "exchangeSegment": wire.exchange_segment,
+            "productType": _DHAN_WIRE_MAP.map_product(request.product_type),
+            "orderType": _DHAN_WIRE_MAP.map_order_type(request.order_type),
+            "validity": _DHAN_WIRE_MAP.map_tif(request.time_in_force),
+            "securityId": wire.broker_token,
             "quantity": str(request.quantity),
             "price": str(request.limit_price or 0),
             "correlationId": wire_tag,
@@ -182,7 +198,7 @@ class DhanAdapter(BaseRestAdapter):
             raise ValueError(f"order submission failed: {body!r}")
         return Order(
             order_id=order_id,
-            instrument=request.instrument,
+            instrument=wire.canonical,
             side=request.side,
             quantity=request.quantity,
             filled_quantity=Decimal(0),
@@ -211,10 +227,16 @@ class DhanAdapter(BaseRestAdapter):
             if raw_side not in ("BUY", "SELL"):
                 raise ValueError(f"{context}: unknown transactionType {raw_side!r}")
             side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
+            instrument = self.resolver.to_canonical(
+                "dhan",
+                exchange_segment=str(item.get("exchangeSegment", "")),
+                symbol=str(item.get("tradingSymbol", "")),
+                broker_token=str(item.get("securityId", "")),
+            )
             orders.append(
                 Order(
                     order_id=str(require(item, "orderId", context=context)),
-                    instrument=f"{item.get('exchangeSegment', '')}:{item.get('tradingSymbol', '')}",
+                    instrument=instrument,
                     side=side,
                     quantity=require_decimal(item, "quantity", context=context),
                     filled_quantity=require_decimal(
@@ -241,9 +263,15 @@ class DhanAdapter(BaseRestAdapter):
         positions: list[Position] = []
         for item in require_list(body, "data", context="get_positions"):
             context = "get_positions"
+            instrument = self.resolver.to_canonical(
+                "dhan",
+                exchange_segment=str(item.get("exchangeSegment", "")),
+                symbol=str(item.get("tradingSymbol", "")),
+                broker_token=str(item.get("securityId", "")),
+            )
             positions.append(
                 Position(
-                    instrument=f"{item.get('exchangeSegment', '')}:{item.get('tradingSymbol', '')}",
+                    instrument=instrument,
                     quantity=require_decimal(item, "buyQty", context=context)
                     - require_decimal(item, "sellQty", context=context),
                     average_price=require_decimal(item, "avgTradedPrice", context=context),

@@ -9,6 +9,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from tantra_adapters.common.instruments import BrokerInstrument, CatalogInstrumentResolver
 from tantra_adapters.common.models import Quote, Tick
 from tantra_adapters.common.parse import (
     InstrumentNotFound,
@@ -157,7 +158,7 @@ def test_dhan_cancel_returns_refetched_order_and_raises_when_absent() -> None:
     t.add("DELETE", f"{DB}/v2/orders/1", (200, {"data": {"orderId": "1"}}))
     t.add("GET", f"{DB}/v2/orders", (200, {"data": [D_ORDER]}))
     order = DhanAdapter(transport=t).cancel_order("1")
-    assert order.instrument == "NSE_EQ:X" and order.quantity == Decimal(1)
+    assert order.instrument == "NSE:X" and order.quantity == Decimal(1)
 
     t2 = MockTransport()
     t2.add("DELETE", f"{DB}/v2/orders/9", (200, {"data": {"orderId": "9"}}))
@@ -214,6 +215,19 @@ IB = "https://tools.iiflsec.com/a/equities/1.0"
 KB = "https://gw-napi.kotaksecurities.com/Orders/1.0"
 UB = "https://api.upstox.com/v2"
 UI = "NSE_EQ|INE002A01018"
+UPSTOX_CANONICAL = "NSE:RELIANCE-EQ"
+_UPSTOX_RESOLVER = CatalogInstrumentResolver(
+    [
+        BrokerInstrument(
+            canonical=UPSTOX_CANONICAL,
+            exchange="NSE",
+            symbol="RELIANCE-EQ",
+            broker_token=UI,
+            exchange_segment="NSE_EQ",
+            isin="INE002A01018",
+        )
+    ]
+)
 
 Factory = Callable[[MockTransport], Any]
 
@@ -342,8 +356,8 @@ BROKERS: dict[str, dict[str, Any]] = {
         },
     },
     "upstox": {
-        "make": _mk(UpstoxAdapter),
-        "instrument": UI,
+        "make": lambda t: UpstoxAdapter(transport=t, resolver=_UPSTOX_RESOLVER),
+        "instrument": UPSTOX_CANONICAL,
         "quote": ("GET", f"{UB}/market-quote/quote"),
         "quote_body": lambda d: {"data": {UI: d} if d else {}},
         "margin": ("GET", f"{UB}/user/get-funds-and-margin"),
@@ -468,8 +482,8 @@ def test_upstox_candle_without_volume_is_none() -> None:
     )
     from datetime import date
 
-    adapter = UpstoxAdapter(transport=t, bars_end_date=date(2024, 1, 5))
-    assert adapter.get_bars(UI)[0].volume is None
+    adapter = UpstoxAdapter(transport=t, bars_end_date=date(2024, 1, 5), resolver=_UPSTOX_RESOLVER)
+    assert adapter.get_bars(UPSTOX_CANONICAL)[0].volume is None
 
 
 def test_zerodha_dhan_candle_without_volume_is_none() -> None:

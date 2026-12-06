@@ -14,9 +14,12 @@ from tantra_adapters.common.models import (
     OrderSide,
     OrderStatus,
     OrderType,
+    OrderWireMap,
     Position,
+    ProductType,
     Quote,
     Tick,
+    TimeInForce,
     client_order_id_meta,
 )
 from tantra_adapters.common.parse import (
@@ -25,11 +28,30 @@ from tantra_adapters.common.parse import (
     json_frame,
     optional_decimal,
     optional_int_value,
-    parse_broker_ts,
+    parse_ts,
     require,
     require_decimal,
     require_list,
     require_mapping,
+)
+
+_FYERS_WIRE_MAP = OrderWireMap(
+    broker="fyers",
+    order_types={
+        OrderType.LIMIT: "1",
+        OrderType.MARKET: "2",
+        OrderType.STOP_LIMIT: "3",
+        OrderType.STOP_MARKET: "4",
+    },
+    products={
+        ProductType.DELIVERY: "CNC",
+        ProductType.INTRADAY: "INTRADAY",
+        ProductType.MARGIN: "MARGIN",
+    },
+    time_in_force={
+        TimeInForce.DAY: "DAY",
+        TimeInForce.IOC: "IOC",
+    },
 )
 
 
@@ -56,7 +78,7 @@ class FyersAdapter(BaseRestAdapter):
         return {"Authorization": f"{self.credentials.access_token.get_secret_value()}"}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        return list(instruments)
+        return [self.resolver.to_wire(inst, "fyers").canonical for inst in instruments]
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
         payload = json_frame(frame)
@@ -67,14 +89,26 @@ class FyersAdapter(BaseRestAdapter):
             if not isinstance(record, dict):
                 continue
             symbol = record.get("symbol") or record.get("sym")
-            instrument = symbol if symbol in instruments else None
+            instrument = (
+                symbol
+                if symbol in instruments
+                else (
+                    self.resolver.to_canonical(
+                        "fyers", broker_token=str(symbol), symbol=str(symbol)
+                    )
+                    if symbol
+                    else None
+                )
+            )
             ltp = record.get("ltp") or record.get("last_price")
-            if instrument is None or ltp is None:
+            if instrument not in instruments or ltp is None:
                 continue
+            raw_ts = record.get("timestamp") or record.get("ts")
             ticks.append(
                 Tick(
                     instrument=instrument,
                     last_price=ltp,
+                    ts=parse_ts(raw_ts) if raw_ts else None,
                     volume=record.get("volume"),
                     bid=record.get("bid"),
                     ask=record.get("ask"),
@@ -89,20 +123,22 @@ class FyersAdapter(BaseRestAdapter):
         return headers
 
     def get_quote(self, instrument: str) -> Quote:
-        body = self._post("/quotes", {"symbols": instrument}, idempotent=True)
+        wire = self.resolver.to_wire(instrument, "fyers")
+        body = self._post("/quotes", {"symbols": wire.canonical}, idempotent=True)
         data = body.get("d") if isinstance(body, dict) else None
         if not isinstance(data, dict) or not data:
             raise InstrumentNotFound(instrument)
         last = require_decimal(data, "ltp", context=f"get_quote {instrument}")
-        return Quote(instrument=instrument, last_price=last)
+        return Quote(instrument=wire.canonical, last_price=last)
 
     def get_bars(self, instrument: str, interval: str = "1D", days: int = 100) -> list[Bar]:
         """Fetch historical OHLCV candles from Fyers' history API."""
+        wire = self.resolver.to_wire(instrument, "fyers")
         from_date, to_date = self._bars_range(days)
         body = self._post(
             "/history",
             {
-                "symbol": instrument,
+                "symbol": wire.canonical,
                 "resolution": _fyers_resolution(interval),
                 "date_format": "1",
                 "range_from": from_date,
@@ -119,12 +155,12 @@ class FyersAdapter(BaseRestAdapter):
             if not isinstance(candle, list) or len(candle) < 6:
                 continue
             raw_ts, o, h, low, close, volume, *_ = candle
-            ts = parse_broker_ts(raw_ts) if raw_ts else None
+            ts = parse_ts(raw_ts) if raw_ts else None
             if ts is None:
                 continue
             bars.append(
                 Bar(
-                    instrument=instrument,
+                    instrument=wire.canonical,
                     interval=interval,
                     ts=ts,
                     open=as_decimal(o),
@@ -138,21 +174,16 @@ class FyersAdapter(BaseRestAdapter):
 
     def place_order(self, request: OrderRequest) -> Order:
         wire_tag = encode_order_tag(request, max_len=30, alphanumeric_only=True)
-        order_type = {
-            OrderType.LIMIT: "1",
-            OrderType.MARKET: "2",
-            OrderType.STOP_LIMIT: "3",
-            OrderType.STOP_MARKET: "4",
-        }[request.order_type]
+        wire = self.resolver.to_wire(request.instrument, "fyers")
         payload = {
-            "symbol": request.instrument,
+            "symbol": wire.canonical,
             "qty": str(request.quantity),
-            "type": order_type,
+            "type": _FYERS_WIRE_MAP.map_order_type(request.order_type),
             "side": 1 if request.side is OrderSide.BUY else -1,
-            "productType": "CNC" if request.product_type.value == "delivery" else "INTRADAY",
+            "productType": _FYERS_WIRE_MAP.map_product(request.product_type),
             "limitPrice": str(request.limit_price or 0),
             "stopPrice": str(request.trigger_price or 0),
-            "validity": "DAY",
+            "validity": _FYERS_WIRE_MAP.map_tif(request.time_in_force),
             "orderTag": wire_tag,
         }
         body = self._place_order_post(
@@ -166,7 +197,7 @@ class FyersAdapter(BaseRestAdapter):
             raise ValueError(f"order submission failed: {body!r}")
         return Order(
             order_id=order_id,
-            instrument=request.instrument,
+            instrument=wire.canonical,
             side=request.side,
             quantity=request.quantity,
             filled_quantity=Decimal(0),
@@ -196,10 +227,14 @@ class FyersAdapter(BaseRestAdapter):
                 side = OrderSide.BUY
             else:
                 raise ValueError(f"{context}: unknown side {raw_side!r}")
+            instrument = self.resolver.to_canonical(
+                "fyers",
+                symbol=str(item.get("symbol", "")),
+            )
             orders.append(
                 Order(
                     order_id=str(require(item, "id", "order_id", context=context)),
-                    instrument=str(item.get("symbol", "")),
+                    instrument=instrument,
                     side=side,
                     quantity=require_decimal(item, "qty", "quantity", context=context),
                     filled_quantity=require_decimal(item, "filledQty", context=context),
@@ -219,9 +254,13 @@ class FyersAdapter(BaseRestAdapter):
         body = self._get("/positions")
         positions: list[Position] = []
         for item in require_list(body, "netPositions", context="get_positions"):
+            instrument = self.resolver.to_canonical(
+                "fyers",
+                symbol=str(item.get("symbol", "")),
+            )
             positions.append(
                 Position(
-                    instrument=item.get("symbol", ""),
+                    instrument=instrument,
                     quantity=require_decimal(item, "netQty", context="get_positions"),
                     average_price=require_decimal(item, "netAvg", context="get_positions"),
                     unrealised_pnl=optional_decimal(item, "pl"),

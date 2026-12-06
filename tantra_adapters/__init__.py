@@ -24,12 +24,18 @@ from tantra_adapters.common.models import (
     TimeInForce,
 )
 from tantra_adapters.paper import PaperBroker, RecordingAdapter, ReplayingAdapter
-from tantra_adapters.registry import BROKER_ADAPTERS, load_adapters
+from tantra_adapters.registry import (
+    BROKER_ADAPTERS,
+    PORT_ADAPTERS,
+    create_adapter,
+    register_builtin_adapters,
+)
 
 __version__ = "0.1.0"
 
 __all__ = [
     "BROKER_ADAPTERS",
+    "PORT_ADAPTERS",
     "VYAAPAAR_AVAILABLE",
     "AmbiguousOrderError",
     "Bar",
@@ -47,5 +53,6 @@ __all__ = [
     "ReplayingAdapter",
     "TimeInForce",
     "__version__",
-    "load_adapters",
+    "create_adapter",
+    "register_builtin_adapters",
 ]

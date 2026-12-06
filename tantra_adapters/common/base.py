@@ -2,29 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import functools
 import http.client
+import threading
 import time
 import urllib.error
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from enum import StrEnum
 from typing import Any, ParamSpec, TypeVar
 
-from tantra_adapters.common.auth import SessionState
+from tantra.adapters.rate_limit import RateLimiter, RateLimiterRegistry
+
+from tantra_adapters.common.auth import TOKEN_ONLY_BROKERS, SessionState
 from tantra_adapters.common.config import BrokerCredentials
+from tantra_adapters.common.errors import BrokerApiError, SessionExpired
 from tantra_adapters.common.idempotency import AmbiguousOrderError, tag_matches_client_order_id
+from tantra_adapters.common.instruments import CatalogInstrumentResolver, InstrumentResolver
 from tantra_adapters.common.live_gate import (
     guard_live_order,
     live_orders_enabled,
     warn_live_enabled,
 )
-from tantra_adapters.common.logging import log_call_summary, redact_payload
-from tantra_adapters.common.models import Order, OrderRequest, Tick
+from tantra_adapters.common.logging import log_call_summary
+from tantra_adapters.common.models import Bar, Margin, Order, OrderRequest, Position, Quote, Tick
 from tantra_adapters.common.parse import (
     MissingBrokerField,
     json_frame,
     optional_int,
+    parse_ts,
     require_decimal,
+    split_instrument,
+    today_ist,
 )
 from tantra_adapters.common.protocols import HttpTransport, TickCallback, WebSocketTransport
 from tantra_adapters.common.transport import PooledHttpTransport, RetryTransport
@@ -38,8 +49,29 @@ _AMBIGUOUS_TRANSPORT_ERRORS = (
 _AMBIGUOUS_HTTP_STATUSES = frozenset({502, 504})
 _GATED_METHODS = ("place_order", "cancel_order", "modify_order")
 
+#: Per-broker token-bucket budgets: ``{"order": (cap, rate/s), "data": (cap, rate/s)}``.
+BROKER_RATE_LIMITS: dict[str, dict[str, tuple[float, float]]] = {
+    "zerodha": {"order": (10.0, 10.0), "data": (3.0, 3.0)},
+    "dhan": {"order": (10.0, 10.0), "data": (5.0, 5.0)},
+    "upstox": {"order": (10.0, 10.0), "data": (5.0, 5.0)},
+    "angelone": {"order": (10.0, 10.0), "data": (5.0, 5.0)},
+    "fyers": {"order": (10.0, 10.0), "data": (5.0, 5.0)},
+    "kotak": {"order": (10.0, 10.0), "data": (5.0, 5.0)},
+    "iifl": {"order": (10.0, 10.0), "data": (5.0, 5.0)},
+}
+
+_SHARED_RATE_LIMITERS = RateLimiterRegistry()
+
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+
+
+class BackpressurePolicy(StrEnum):
+    """Explicit bounded-queue policy for streaming ticks (gap 0017)."""
+
+    DROP_OLDEST = "drop_oldest"
+    DROP_NEWEST = "drop_newest"
+    BLOCK = "block"
 
 
 def _gated(fn: Callable[_P, _R]) -> Callable[_P, _R]:
@@ -57,18 +89,15 @@ def _gated(fn: Callable[_P, _R]) -> Callable[_P, _R]:
 class BaseRestAdapter:
     """Injected-transport REST adapter skeleton.
 
-    Subclasses provide ``default_base_url`` and the canonical method mappings;
-    production uses :class:`PooledHttpTransport` (keep-alive connection
-    reuse), tests inject :class:`MockTransport` with canned payloads. Every
-    call runs through :meth:`_request`, which applies 429 backoff/retry (via
-    :class:`RetryTransport` when ``idempotent=True``), optional
-    ``401 -> refresh -> retry`` (only when ``idempotent=True``; non-idempotent
-    ``POST`` orders never replay), and emits one redacted call-summary log record.
+    Sync-only REST adapter base (async callers wrap via
+    :class:`~tantra_adapters.wheel_adapter.BrokerWheelAdapter` using
+    ``asyncio.to_thread`` so sleeps/HTTP I/O never stall an event loop).
     """
 
     default_base_url = "https://api.example.invalid"
-    #: Broker data-socket URL; subclasses that support tick streaming set this.
+    #: Broker data-socket URL; production live feeds live in Rust ``tantra-market``.
     ws_url: str | None = None
+    _split_instrument = staticmethod(split_instrument)
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -92,33 +121,64 @@ class BaseRestAdapter:
         session: SessionState | None = None,
         token_refresh: Callable[[], None] | None = None,
         allow_live: bool | None = None,
+        resolver: InstrumentResolver | None = None,
+        clock: Callable[[], datetime] | None = None,
+        proxy_url: str | None = None,
+        source_address: tuple[str, int] | str | None = None,
+        rate_limiter_registry: RateLimiterRegistry | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock_ns: Callable[[], int] = time.monotonic_ns,
+        ws_queue_maxsize: int = 1024,
+        ws_backpressure: BackpressurePolicy = BackpressurePolicy.DROP_OLDEST,
+        ws_max_reconnects: int = 0,
+        ws_reconnect_delay: float = 0.05,
+        ws_heartbeat_interval: float | None = None,
     ) -> None:
-        #: Live-order opt-in (root gap 0013): explicit flag, else env var.
         self._live_orders_enabled = live_orders_enabled(allow_live)
         if self._live_orders_enabled:
             warn_live_enabled(type(self).__name__)
-        transport = transport or PooledHttpTransport()
+        if transport is None:
+            transport = PooledHttpTransport(proxy_url=proxy_url, source_address=source_address)
         if retry and not isinstance(transport, RetryTransport):
             transport = RetryTransport(
                 transport,
                 max_attempts=max_retries,
                 base_delay=retry_delay,
                 max_delay=retry_max_delay,
+                sleep=sleep,
             )
         self.transport: HttpTransport = transport
         self.base_url = base_url or self.default_base_url
         self.credentials = credentials or BrokerCredentials()
-        # Historical-candle range anchor. Defaults to today for production;
-        # tests pin a fixed date so MockTransport URLs stay deterministic.
-        self.bars_end_date = bars_end_date or date.today()
-        # Injected WebSocket transport (mock in offline tests, production
-        # implementations plugged by the concrete adapter).
+        self._clock = clock
+        self.bars_end_date = bars_end_date or today_ist(clock)
         self.ws_transport = ws_transport
-        #: Expiry tracking for the broker access token (``common/auth.py``).
         self.session: SessionState | None = session
-        #: Zero-argument callback re-running the broker login (rotates the
-        #: token and updates ``credentials`` + ``session`` in place).
         self.token_refresh: Callable[[], None] | None = token_refresh
+        self.resolver: InstrumentResolver = resolver or CatalogInstrumentResolver()
+        self._refresh_lock = threading.Lock()
+        self._rate_limiters = rate_limiter_registry
+        self._sleep = sleep
+        self._clock_ns = clock_ns
+        self._ws_queue_maxsize = ws_queue_maxsize
+        self._ws_backpressure = ws_backpressure
+        self._ws_max_reconnects = ws_max_reconnects
+        self._ws_reconnect_delay = ws_reconnect_delay
+        self._ws_heartbeat_interval = ws_heartbeat_interval
+
+    @property
+    def supports_streaming(self) -> bool:
+        """Streaming stays False unless an explicit WebSocket transport is plugged (gap 0017)."""
+        return False
+
+    def capabilities(self) -> dict[str, bool]:
+        """Lightweight capability summary matching gap 0017 ``streaming=False`` contract."""
+        return {
+            "orders": True,
+            "quotes": True,
+            "historical_bars": True,
+            "streaming": self.supports_streaming,
+        }
 
     def _bars_range(self, days: int) -> tuple[str, str]:
         """Inclusive ``(from_date, to_date)`` ISO strings covering ``days``."""
@@ -127,10 +187,7 @@ class BaseRestAdapter:
         return start.isoformat(), end.isoformat()
 
     def _refetch_order(self, order_id: str, echoed: object = None) -> Order:
-        """Re-read the REQUESTED ``order_id`` from the order book; never fabricate an ``Order``.
-
-        If the broker echoed a different id on cancel, that is a contradiction and raises.
-        """
+        """Re-read the REQUESTED ``order_id`` from the order book."""
         if echoed is not None and str(echoed) != order_id:
             raise MissingBrokerField(
                 "order_id", f"cancel_order {order_id}: broker echoed {echoed!r}"
@@ -146,11 +203,9 @@ class BaseRestAdapter:
         return self.ws_url
 
     def _ws_headers(self) -> dict[str, str]:
-        """WebSocket handshake headers (overridden per broker for auth)."""
         return {}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        """Broker-specific channel/token names for the requested instruments."""
         return list(instruments)
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
@@ -161,10 +216,12 @@ class BaseRestAdapter:
         for instrument, data in payload.items():
             if not isinstance(data, dict):
                 continue
+            raw_ts = data.get("timestamp") or data.get("ts") or data.get("ltt")
             ticks.append(
                 Tick(
                     instrument=instrument,
                     last_price=require_decimal(data, "last_price", context="tick"),
+                    ts=parse_ts(raw_ts) if raw_ts else None,
                     volume=optional_int(data, "volume"),
                     bid=data.get("bid"),
                     ask=data.get("ask"),
@@ -177,30 +234,77 @@ class BaseRestAdapter:
         instruments: list[str],
         callback: TickCallback,
     ) -> None:
-        """Stream ticks for ``instruments`` until the socket closes."""
+        """Stream ticks via bounded queue, decoupled worker, reconnect/resubscribe & heartbeat."""
         if self.ws_transport is None:
             raise NotImplementedError(
-                f"{type(self).__name__} requires an injected ws_transport (or a broker ws impl)"
+                f"{type(self).__name__} requires an injected ws_transport "
+                "(production WebSocket feeds are provided by Rust tantra-market)"
             )
-        await self.ws_transport.connect(self._ws_url(), self._ws_headers())
-        try:
-            await self.ws_transport.subscribe(self._subscribe_channels(instruments))
+
+        queue: asyncio.Queue[Tick | None] = asyncio.Queue(maxsize=self._ws_queue_maxsize)
+
+        async def _consumer() -> None:
             while True:
+                item = await queue.get()
                 try:
-                    frame = await self.ws_transport.receive()
-                except ConnectionError:
+                    if item is None:
+                        return
+                    callback(item)
+                finally:
+                    queue.task_done()
+
+        async def _enqueue(tick: Tick) -> None:
+            if self._ws_backpressure is BackpressurePolicy.BLOCK:
+                await queue.put(tick)
+                return
+            if queue.full():
+                if self._ws_backpressure is BackpressurePolicy.DROP_NEWEST:
                     return
-                for tick in self._parse_tick_frame(frame, instruments):
-                    callback(tick)
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                    queue.task_done()
+            queue.put_nowait(tick)
+
+        consumer_task = asyncio.create_task(_consumer())
+        reconnects = 0
+        channels = self._subscribe_channels(instruments)
+        try:
+            while True:
+                await self.ws_transport.connect(self._ws_url(), self._ws_headers())
+                await self.ws_transport.subscribe(channels)
+                try:
+                    while True:
+                        try:
+                            if self._ws_heartbeat_interval is not None:
+                                frame = await asyncio.wait_for(
+                                    self.ws_transport.receive(),
+                                    timeout=self._ws_heartbeat_interval,
+                                )
+                            else:
+                                frame = await self.ws_transport.receive()
+                        except TimeoutError:
+                            ping = getattr(self.ws_transport, "ping", None)
+                            if callable(ping):
+                                await ping()
+                            continue
+                        except ConnectionError:
+                            if reconnects < self._ws_max_reconnects:
+                                reconnects += 1
+                                await asyncio.sleep(self._ws_reconnect_delay * reconnects)
+                                break
+                            return
+                        for tick in self._parse_tick_frame(frame, instruments):
+                            await _enqueue(tick)
+                finally:
+                    await self.ws_transport.disconnect()
         finally:
-            await self.ws_transport.disconnect()
+            await queue.put(None)
+            await consumer_task
 
     def connect(self) -> None:
-        """Establish the authenticated session (no-op for stateless tokens)."""
         return None
 
     def disconnect(self) -> None:
-        """Close pooled transport connections (keep-alive teardown)."""
         close = getattr(self.transport, "close", None)
         if callable(close):
             close()
@@ -216,6 +320,41 @@ class BaseRestAdapter:
     def _broker_name(self) -> str:
         name = type(self).__name__
         return name.removesuffix("Adapter").lower() or name
+
+    def _rate_limiter_for(self, kind: str) -> RateLimiter:
+        broker = self._broker_name()
+        api_key = self.credentials.api_key
+        registry = self._rate_limiters
+        if registry is None:
+            registry = _SHARED_RATE_LIMITERS
+            bucket_owner = f"{broker}:{api_key}" if api_key else f"{broker}:anon-{id(self)}"
+        else:
+            bucket_owner = f"{broker}:{api_key or 'default'}"
+        cap, rate = BROKER_RATE_LIMITS.get(broker, {"order": (10.0, 10.0), "data": (5.0, 5.0)})[
+            kind
+        ]
+        return registry.get(bucket_owner, kind, capacity=cap, refill_rate=rate)
+
+    def _acquire_rate_limit(self, kind: str) -> None:
+        limiter = self._rate_limiter_for(kind)
+        while not limiter.try_acquire(1.0, now_ns=self._clock_ns()):
+            available = limiter.available_tokens(now_ns=self._clock_ns())
+            deficit = max(0.0, 1.0 - available)
+            delay_s = deficit / limiter.refill_rate if limiter.refill_rate > 0 else 0.05
+            self._sleep(delay_s)
+
+    def _ensure_fresh_session(self) -> None:
+        if self.session is None:
+            return
+        if not self.session.is_expired():
+            return
+        if self.token_refresh is None:
+            if self._broker_name() in TOKEN_ONLY_BROKERS:
+                raise SessionExpired(self._broker_name(), "provisioned token expired")
+            return
+        with self._refresh_lock:
+            if self.session.is_expired():
+                self.token_refresh()
 
     def _log_call(
         self,
@@ -244,22 +383,10 @@ class BaseRestAdapter:
         payload: dict[str, Any] | None = None,
         *,
         idempotent: bool = True,
+        bucket: str = "data",
     ) -> Any:
-        """Perform one adapter call: refresh, transport, 401 handling, log, validate.
-
-        - Refreshes the access token *before* the request when ``SessionState``
-          has expired (safe for all methods because nothing was sent yet).
-        - On ``401`` with ``token_refresh`` configured, refreshes the token.
-          Only retries automatically when ``idempotent=True``; non-idempotent
-          requests (such as ``POST`` order placement) are never replayed.
-        - Emits a single redacted call-summary record (see ``common/logging``).
-        """
-        if (
-            self.session is not None
-            and self.token_refresh is not None
-            and self.session.is_expired()
-        ):
-            self.token_refresh()
+        self._ensure_fresh_session()
+        self._acquire_rate_limit(bucket)
         url = f"{self.base_url}{path}"
         started = time.monotonic()
         req_headers = self._headers()
@@ -284,8 +411,10 @@ class BaseRestAdapter:
             raise
         attempts = self._attempts()
         if status == 401 and self.token_refresh is not None:
-            self.token_refresh()
+            with self._refresh_lock:
+                self.token_refresh()
             if idempotent:
+                self._acquire_rate_limit(bucket)
                 req_headers = self._headers()
                 status, body = self.transport.request(
                     method,
@@ -301,11 +430,10 @@ class BaseRestAdapter:
         return body
 
     def _attempts(self) -> int:
-        """Total requests the wrapped transport made for its last call."""
         return int(getattr(self.transport, "last_request_attempts", 1))
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        return self._request("GET", path, params=params, idempotent=True)
+        return self._request("GET", path, params=params, idempotent=True, bucket="data")
 
     def _post(
         self,
@@ -313,8 +441,9 @@ class BaseRestAdapter:
         payload: dict[str, Any],
         *,
         idempotent: bool = False,
+        bucket: str = "order",
     ) -> Any:
-        return self._request("POST", path, payload=payload, idempotent=idempotent)
+        return self._request("POST", path, payload=payload, idempotent=idempotent, bucket=bucket)
 
     def _place_order_post(
         self,
@@ -328,7 +457,7 @@ class BaseRestAdapter:
         url = f"{self.base_url}{path}"
         started = time.monotonic()
         try:
-            return self._request("POST", path, payload=payload, idempotent=False)
+            return self._request("POST", path, payload=payload, idempotent=False, bucket="order")
         except _AMBIGUOUS_TRANSPORT_ERRORS as exc:
             self._log_call(
                 "POST",
@@ -354,14 +483,30 @@ class BaseRestAdapter:
             raise
 
     def _delete(self, path: str) -> Any:
-        return self._request("DELETE", path, idempotent=True)
+        return self._request("DELETE", path, idempotent=True, bucket="order")
+
+    def get_quote(self, instrument: str) -> Quote:
+        raise NotImplementedError(f"{type(self).__name__} does not implement get_quote()")
+
+    def get_bars(self, instrument: str, interval: str = "1d", days: int = 100) -> list[Bar]:
+        raise NotImplementedError(f"{type(self).__name__} does not implement get_bars()")
+
+    def place_order(self, request: OrderRequest) -> Order:
+        raise NotImplementedError(f"{type(self).__name__} does not implement place_order()")
+
+    def cancel_order(self, order_id: str) -> Order:
+        raise NotImplementedError(f"{type(self).__name__} does not implement cancel_order()")
 
     def get_orders(self) -> list[Order]:
-        """Fetch today's order book from the broker (override per adapter)."""
         raise NotImplementedError(f"{type(self).__name__} does not implement get_orders()")
 
+    def get_positions(self) -> list[Position]:
+        raise NotImplementedError(f"{type(self).__name__} does not implement get_positions()")
+
+    def get_margin(self) -> Margin:
+        raise NotImplementedError(f"{type(self).__name__} does not implement get_margin()")
+
     def find_order_by_client_id(self, client_order_id: str) -> Order | None:
-        """Locate an order in the broker's order book matching ``client_order_id``."""
         for order in self.get_orders():
             raw_cid = order.meta.get("client_order_id")
             if isinstance(raw_cid, str) and raw_cid == client_order_id:
@@ -372,7 +517,6 @@ class BaseRestAdapter:
         return None
 
     def reconcile_order(self, request: OrderRequest) -> Order | None:
-        """Reconcile an ambiguous order submission via broker order-book lookup."""
         lookup_key = (request.client_order_id or request.tag or "").strip()
         if not lookup_key:
             raise ValueError("reconcile_order requires client_order_id or tag")
@@ -385,10 +529,9 @@ class BaseRestAdapter:
             raise BrokerApiError(status, detail)
 
 
-class BrokerApiError(RuntimeError):
-    """Raised when a broker endpoint returns an HTTP error status."""
-
-    def __init__(self, status: int, detail: object = None) -> None:
-        self.status = status
-        self.detail = detail
-        super().__init__(f"broker API error {status}: {redact_payload(detail)!r}")
+__all__ = [
+    "BROKER_RATE_LIMITS",
+    "BackpressurePolicy",
+    "BaseRestAdapter",
+    "BrokerApiError",
+]

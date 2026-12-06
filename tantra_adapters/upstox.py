@@ -14,9 +14,12 @@ from tantra_adapters.common.models import (
     OrderSide,
     OrderStatus,
     OrderType,
+    OrderWireMap,
     Position,
+    ProductType,
     Quote,
     Tick,
+    TimeInForce,
     client_order_id_meta,
 )
 from tantra_adapters.common.parse import (
@@ -25,11 +28,30 @@ from tantra_adapters.common.parse import (
     json_frame,
     optional_decimal,
     optional_int_value,
-    parse_broker_ts,
+    parse_ts,
     require,
     require_decimal,
     require_list,
     require_mapping,
+)
+
+_UPSTOX_WIRE_MAP = OrderWireMap(
+    broker="upstox",
+    order_types={
+        OrderType.LIMIT: "LIMIT",
+        OrderType.MARKET: "MARKET",
+        OrderType.STOP_LIMIT: "SL",
+        OrderType.STOP_MARKET: "SL-M",
+    },
+    products={
+        ProductType.DELIVERY: "D",
+        ProductType.INTRADAY: "I",
+        ProductType.MARGIN: "I",
+    },
+    time_in_force={
+        TimeInForce.DAY: "DAY",
+        TimeInForce.IOC: "IOC",
+    },
 )
 
 
@@ -56,7 +78,7 @@ class UpstoxAdapter(BaseRestAdapter):
         return {"Authorization": f"Bearer {self.credentials.access_token.get_secret_value()}"}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        return list(instruments)
+        return [self.resolver.to_wire(inst, "upstox").broker_token for inst in instruments]
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
         payload = json_frame(frame)
@@ -66,14 +88,23 @@ class UpstoxAdapter(BaseRestAdapter):
         for record in records:
             if not isinstance(record, dict):
                 continue
-            instrument = record.get("instrument_key") or record.get("instrument_token")
-            ltp = record.get("ltp") or record.get("last_price")
-            if instrument is None or instrument not in instruments or ltp is None:
+            raw_key = record.get("instrument_key") or record.get("instrument_token")
+            if raw_key is None:
                 continue
+            canonical = (
+                raw_key
+                if raw_key in instruments
+                else self.resolver.to_canonical("upstox", broker_token=str(raw_key))
+            )
+            ltp = record.get("ltp") or record.get("last_price")
+            if canonical not in instruments or ltp is None:
+                continue
+            raw_ts = record.get("timestamp") or record.get("ltt") or record.get("ts")
             ticks.append(
                 Tick(
-                    instrument=instrument,
+                    instrument=canonical,
                     last_price=ltp,
+                    ts=parse_ts(raw_ts) if raw_ts else None,
                     volume=record.get("volume"),
                     bid=record.get("bid"),
                     ask=record.get("ask"),
@@ -88,19 +119,25 @@ class UpstoxAdapter(BaseRestAdapter):
         return headers
 
     def get_quote(self, instrument: str) -> Quote:
-        body = self._get("/market-quote/quote", params={"instrument_key": instrument})
+        wire = self.resolver.to_wire(instrument, "upstox")
+        body = self._get("/market-quote/quote", params={"instrument_key": wire.broker_token})
         quotes = body.get("data") if isinstance(body, dict) else None
-        data = quotes.get(instrument) if isinstance(quotes, dict) else None
+        data = (
+            (quotes.get(wire.broker_token) or quotes.get(instrument))
+            if isinstance(quotes, dict)
+            else None
+        )
         if not isinstance(data, dict) or not data:
             raise InstrumentNotFound(instrument)
         last = require_decimal(data, "last_price", context=f"get_quote {instrument}")
-        return Quote(instrument=instrument, last_price=last)
+        return Quote(instrument=wire.canonical, last_price=last)
 
     def get_bars(self, instrument: str, interval: str = "1day", days: int = 100) -> list[Bar]:
         """Fetch historical OHLCV candles from Upstox's historical-candle API."""
+        wire = self.resolver.to_wire(instrument, "upstox")
         from_date, to_date = self._bars_range(days)
         body = self._get(
-            f"/historical-candle/{instrument}/{_upstox_interval(interval)}/{to_date}/{from_date}"
+            f"/historical-candle/{wire.broker_token}/{_upstox_interval(interval)}/{to_date}/{from_date}"
         )
         bars: list[Bar] = []
         bars_ctx = "get_bars"
@@ -110,12 +147,12 @@ class UpstoxAdapter(BaseRestAdapter):
             if not isinstance(candle, list) or len(candle) < 6:
                 continue
             raw_ts, o, h, low, close, volume, *_ = candle
-            ts = parse_broker_ts(raw_ts) if raw_ts else None
+            ts = parse_ts(raw_ts) if raw_ts else None
             if ts is None:
                 continue
             bars.append(
                 Bar(
-                    instrument=instrument,
+                    instrument=wire.canonical,
                     interval=interval,
                     ts=ts,
                     open=as_decimal(o),
@@ -129,20 +166,15 @@ class UpstoxAdapter(BaseRestAdapter):
 
     def place_order(self, request: OrderRequest) -> Order:
         wire_tag = encode_order_tag(request, max_len=40, alphanumeric_only=True)
-        order_type = {
-            OrderType.LIMIT: "LIMIT",
-            OrderType.MARKET: "MARKET",
-            OrderType.STOP_LIMIT: "SL",
-            OrderType.STOP_MARKET: "SL-M",
-        }[request.order_type]
+        wire = self.resolver.to_wire(request.instrument, "upstox")
         payload = {
-            "instrument_token": request.instrument,
+            "instrument_token": wire.broker_token,
             "transaction_type": "BUY" if request.side is OrderSide.BUY else "SELL",
-            "order_type": order_type,
-            "product": "D" if request.product_type.value == "delivery" else "I",
+            "order_type": _UPSTOX_WIRE_MAP.map_order_type(request.order_type),
+            "product": _UPSTOX_WIRE_MAP.map_product(request.product_type),
             "quantity": str(request.quantity),
             "price": str(request.limit_price or 0),
-            "validity": "DAY",
+            "validity": _UPSTOX_WIRE_MAP.map_tif(request.time_in_force),
             "tag": wire_tag,
         }
         if request.trigger_price is not None:
@@ -158,7 +190,7 @@ class UpstoxAdapter(BaseRestAdapter):
             raise ValueError(f"order submission failed: {body!r}")
         return Order(
             order_id=order_id,
-            instrument=request.instrument,
+            instrument=wire.canonical,
             side=request.side,
             quantity=request.quantity,
             filled_quantity=Decimal(0),
@@ -183,7 +215,12 @@ class UpstoxAdapter(BaseRestAdapter):
             if raw_side not in ("BUY", "SELL"):
                 raise ValueError(f"{context}: unknown transaction_type {raw_side!r}")
             side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
-            instrument = str(item.get("instrument_token") or item.get("trading_symbol") or "")
+            instrument = self.resolver.to_canonical(
+                "upstox",
+                exchange_segment=str(item.get("exchange", "")),
+                symbol=str(item.get("trading_symbol", "")),
+                broker_token=str(item.get("instrument_token", "")),
+            )
             orders.append(
                 Order(
                     order_id=str(require(item, "order_id", context=context)),
@@ -209,9 +246,15 @@ class UpstoxAdapter(BaseRestAdapter):
         body = self._get("/portfolio/short-term-positions")
         positions: list[Position] = []
         for item in require_list(body, "data", context="get_positions"):
+            instrument = self.resolver.to_canonical(
+                "upstox",
+                exchange_segment=str(item.get("exchange", "")),
+                symbol=str(item.get("trading_symbol", "")),
+                broker_token=str(item.get("instrument_token", "")),
+            )
             positions.append(
                 Position(
-                    instrument=item.get("instrument_token", ""),
+                    instrument=instrument,
                     quantity=require_decimal(item, "quantity", context="get_positions"),
                     average_price=require_decimal(item, "average_price", context="get_positions"),
                     unrealised_pnl=optional_decimal(item, "unrealised"),

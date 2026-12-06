@@ -1,16 +1,11 @@
-"""Phase D (plan 0004): structured logging with credential redaction.
-
-Every adapter call emits exactly one call-summary record (broker, method,
-url, status, latency, attempts) and never leaks credentials: sensitive header
-values and credential-bearing query-string values are masked by
-``redact_headers`` / ``redact_url`` before anything reaches a logger.
-"""
+"""Phase D (plan 0004): structured logging with credential redaction."""
 
 from __future__ import annotations
 
 import logging
 
 import pytest
+from pydantic import SecretStr
 
 from tantra_adapters.common import (
     BrokerApiError,
@@ -60,7 +55,8 @@ def test_adapter_call_emits_one_redacted_summary_record(caplog: pytest.LogCaptur
     transport = MockTransport()
     transport.add("GET", QUOTE_URL, (200, {"ltp": {"RELIANCE-EQ": "2456.70"}}))
     adapter = DhanAdapter(
-        transport=transport, credentials=BrokerCredentials(access_token="super-secret-token-xyz")
+        transport=transport,
+        credentials=BrokerCredentials(access_token=SecretStr("super-secret-token-xyz")),
     )
     with caplog.at_level(logging.INFO, logger="tantra.adapters"):
         adapter.get_quote("NSE:RELIANCE-EQ")
@@ -85,7 +81,8 @@ def test_error_status_logs_at_warning_without_secrets(caplog: pytest.LogCaptureF
     transport = MockTransport()
     transport.add("GET", QUOTE_URL, (400, {"message": "bad request"}))
     adapter = DhanAdapter(
-        transport=transport, credentials=BrokerCredentials(access_token="tok-123")
+        transport=transport,
+        credentials=BrokerCredentials(access_token=SecretStr("tok-123")),
     )
     with caplog.at_level(logging.WARNING, logger="tantra.adapters"), pytest.raises(BrokerApiError):
         adapter.get_quote("NSE:RELIANCE-EQ")

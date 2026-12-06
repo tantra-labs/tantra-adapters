@@ -1,17 +1,17 @@
-"""Headless authentication: RFC 6238 TOTP and per-broker login flows.
+"""Headless authentication: RFC 6238 TOTP and per-broker login flows (gap 0014).
 
-Brokers require either a manually provisioned access token (Dhan, Kotak, IIFL)
-or a TOTP-authenticated OAuth/2FA handshake (Zerodha Kite, Upstox, Angel One
-SmartAPI). This module provides:
+Brokers require either a manually provisioned access token (Dhan, Kotak, IIFL,
+Fyers) or a TOTP-authenticated OAuth/2FA handshake (Zerodha Kite, Upstox, Angel
+One SmartAPI). This module provides:
 
 - :func:`totp_code` — stdlib-only RFC 6238 TOTP generation (SHA-1, 30 s step,
-  6 digits, matching every Indian broker's authenticator configuration).
-- Per-broker ``login()`` helpers that run the documented handshake through the
-  injected :class:`HttpTransport` and populate ``BrokerCredentials.access_token``
-  (plus ``feed_token`` where the broker issues one).
-
-Credentials are sourced from environment variables / secrets managers — never
-committed to the repository (see ``docs/design/code-config.md``).
+  6 digits).
+- Per-broker ``session_ttl`` policy table (Zerodha 06:00 IST, Upstox/AngelOne
+  03:30 IST; token-only brokers carry ``expires_at=None`` and raise
+  :class:`SessionExpired` on invalidation).
+- Single-flight locked refresh via :func:`build_refresh` and wheel
+  :func:`to_token_session` integration.
+- Injected ``clock`` (callable returning epoch seconds) for deterministic tests.
 """
 
 from __future__ import annotations
@@ -19,15 +19,39 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import threading
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from pydantic import SecretStr
+from tantra.adapters.session import SECOND_NS, Token, TokenSession
 
 from tantra_adapters.common.config import BrokerCredentials
+from tantra_adapters.common.errors import BrokerApiError, SessionExpired
 from tantra_adapters.common.logging import _REDACTED
 from tantra_adapters.common.protocols import HttpTransport
+
+_IST = ZoneInfo("Asia/Kolkata")
+
+#: Broker logins that require no interactive 2FA: a provisioned token suffices.
+TOKEN_ONLY_BROKERS = ("dhan", "kotak", "iifl", "fyers")
+
+#: Per-broker daily session roll-off time in IST ``(hour, minute)``.
+SESSION_EXPIRY_IST: dict[str, tuple[int, int]] = {
+    "zerodha": (6, 0),
+    "upstox": (3, 30),
+    "angelone": (3, 30),
+}
+
+ClockSeconds = Callable[[], int]
+
+
+def _default_clock() -> int:
+    return int(time.time())
 
 
 def totp_code(
@@ -35,16 +59,15 @@ def totp_code(
     unix_time: int | None = None,
     digits: int = 6,
     step_secs: int = 30,
+    *,
+    clock: ClockSeconds | None = None,
 ) -> str:
-    """Generate an RFC 6238 TOTP code from a Base32 secret.
-
-    Matches the standard broker configuration (HMAC-SHA1, 30-second step,
-    6 digits). ``unix_time`` is injectable for deterministic tests.
-    """
-    key = _base32_decode(secret)
-    counter = ((unix_time if unix_time is not None else int(time.time())) // step_secs).to_bytes(
-        8, "big"
+    """Generate an RFC 6238 TOTP code from a Base32 secret."""
+    now = (
+        unix_time if unix_time is not None else (clock() if clock is not None else _default_clock())
     )
+    key = _base32_decode(secret)
+    counter = (now // step_secs).to_bytes(8, "big")
     mac = hmac.new(key, counter, hashlib.sha1).digest()
     offset = mac[-1] & 0x0F
     binary = int.from_bytes(mac[offset : offset + 4], "big") & 0x7FFFFFFF
@@ -59,7 +82,6 @@ def _base32_decode(secret: str) -> bytes:
     for char in cleaned:
         index = alphabet.find(char)
         if index == -1:
-            # Never echo the character: it is part of the secret.
             raise ValueError("invalid Base32 character in TOTP secret")
         bits += f"{index:05b}"
     padding = (-len(bits)) % 8
@@ -73,7 +95,8 @@ class SessionState:
 
     access_token: str = field(default="", repr=False)
     feed_token: str | None = field(default=None, repr=False)
-    expires_at: int = 0
+    expires_at: int | None = 0
+    clock: ClockSeconds = field(default=_default_clock, repr=False, compare=False)
 
     def __repr__(self) -> str:
         feed = repr(_REDACTED) if self.feed_token else "None"
@@ -83,29 +106,102 @@ class SessionState:
         )
 
     def is_expired(self, unix_time: int | None = None) -> bool:
-        now = unix_time if unix_time is not None else int(time.time())
+        if self.expires_at is None:
+            return False
+        now = unix_time if unix_time is not None else self.clock()
         return self.expires_at <= now
 
     def remaining(self, unix_time: int | None = None) -> int:
-        now = unix_time if unix_time is not None else int(time.time())
+        if self.expires_at is None:
+            return 0
+        now = unix_time if unix_time is not None else self.clock()
         return max(self.expires_at - now, 0)
+
+
+def next_expiry_ts(
+    broker: str,
+    unix_time: int | None = None,
+    *,
+    clock: ClockSeconds | None = None,
+) -> int | None:
+    """Compute the next broker-specific daily roll-off unix timestamp in seconds.
+
+    Token-only brokers return ``None`` (user-provisioned tokens carry no fake 03:30 TTL).
+    """
+    key = broker.lower()
+    if key in TOKEN_ONLY_BROKERS:
+        return None
+    hour, minute = SESSION_EXPIRY_IST.get(key, (3, 30))
+    now_s = (
+        unix_time if unix_time is not None else (clock() if clock is not None else _default_clock())
+    )
+    now_ist = datetime.fromtimestamp(now_s, tz=UTC).astimezone(_IST)
+    candidate = now_ist.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate <= now_ist:
+        candidate += timedelta(days=1)
+    return int(candidate.astimezone(UTC).timestamp())
+
+
+def exchange_zerodha_request_token(
+    transport: HttpTransport,
+    credentials: BrokerCredentials,
+    request_token: str,
+    *,
+    unix_time: int | None = None,
+    clock: ClockSeconds | None = None,
+) -> SessionState:
+    """Official Kite Connect OAuth checksum exchange (``request_token`` -> ``access_token``)."""
+    checksum = hashlib.sha256(
+        f"{credentials.api_key}{request_token}{credentials.api_secret.get_secret_value()}".encode()
+    ).hexdigest()
+    status, body = transport.request(
+        "POST",
+        "https://api.kite.trade/session/token",
+        payload={
+            "api_key": credentials.api_key,
+            "request_token": request_token,
+            "checksum": checksum,
+        },
+    )
+    if status >= 400:
+        raise BrokerApiError(status, body)
+    data = body.get("data", body) if isinstance(body, dict) else {}
+    access_token = _require(data, "access_token")
+    eff_clock = clock or _default_clock
+    return SessionState(
+        access_token=access_token,
+        expires_at=next_expiry_ts("zerodha", unix_time, clock=eff_clock),
+        clock=eff_clock,
+    )
 
 
 def login_zerodha(
     transport: HttpTransport,
     credentials: BrokerCredentials,
     unix_time: int | None = None,
+    *,
+    clock: ClockSeconds | None = None,
+    allow_unofficial_web_login: bool = True,
 ) -> SessionState:
-    """Kite Connect headless login: user_id → TOTP → request_token → session.
+    """Kite Connect login flow.
 
-    Requires ``credentials.api_key``, ``api_secret``, ``client_id`` (user id)
-    and ``totp_seed``. The session-exchange checksum is
-    ``sha256_hex(api_key + request_token + api_secret)``.
+    Prefer :func:`exchange_zerodha_request_token` with an interactive OAuth
+    ``request_token``. Using the undocumented ``kite.zerodha.com/api/{login,totp}``
+    endpoints is deprecated and can be disabled via ``allow_unofficial_web_login=False``.
     """
-    from tantra_adapters.common.base import BrokerApiError
-
+    if not allow_unofficial_web_login:
+        raise PermissionError(
+            "unofficial kite.zerodha.com web login is disabled; use exchange_zerodha_request_token"
+        )
+    warnings.warn(
+        "login_zerodha uses undocumented kite.zerodha.com endpoints; "
+        "use exchange_zerodha_request_token for production",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     base = "https://kite.zerodha.com/api"
-    code = totp_code(credentials.totp_seed.get_secret_value(), unix_time)
+    eff_clock = clock or _default_clock
+    code = totp_code(credentials.totp_seed.get_secret_value(), unix_time, clock=eff_clock)
 
     status, body = transport.request(
         "POST",
@@ -124,44 +220,25 @@ def login_zerodha(
     if status >= 400:
         raise BrokerApiError(status, body)
     request_token = _require(body, "request_token")
-
-    checksum = hashlib.sha256(
-        f"{credentials.api_key}{request_token}{credentials.api_secret.get_secret_value()}".encode()
-    ).hexdigest()
-    status, body = transport.request(
-        "POST",
-        "https://api.kite.trade/session/token",
-        payload={
-            "api_key": credentials.api_key,
-            "request_token": request_token,
-            "checksum": checksum,
-        },
+    return exchange_zerodha_request_token(
+        transport, credentials, request_token, unix_time=unix_time, clock=eff_clock
     )
-    if status >= 400:
-        raise BrokerApiError(status, body)
-    data = body.get("data", body) if isinstance(body, dict) else {}
-    access_token = _require(data, "access_token")
-    return SessionState(access_token=access_token, expires_at=_day_expiry(unix_time))
 
 
 def login_angelone(
     transport: HttpTransport,
     credentials: BrokerCredentials,
     unix_time: int | None = None,
+    *,
+    clock: ClockSeconds | None = None,
 ) -> SessionState:
-    """SmartAPI 2.0 ``loginByPassword`` flow (SHA-256 password + TOTP).
-
-    Requires ``credentials.api_key`` (X-PrivateKey), ``client_id`` (client
-    code), ``password`` and ``totp_seed``. Returns the JWT access token and
-    the market ``feed_token``; SmartAPI sessions roll off at 03:30 IST.
-    """
-    from tantra_adapters.common.base import BrokerApiError
-
+    """SmartAPI 2.0 ``loginByPassword`` flow (SHA-256 password + TOTP)."""
     base = "https://apiconnect.angelone.in"
+    eff_clock = clock or _default_clock
     password_b64 = base64.b64encode(
         hashlib.sha256(credentials.password.get_secret_value().encode()).digest()
     ).decode()
-    code = totp_code(credentials.totp_seed.get_secret_value(), unix_time)
+    code = totp_code(credentials.totp_seed.get_secret_value(), unix_time, clock=eff_clock)
 
     headers = {
         "X-PrivateKey": credentials.api_key,
@@ -187,7 +264,8 @@ def login_angelone(
     return SessionState(
         access_token=access_token,
         feed_token=data.get("feedToken"),
-        expires_at=_day_expiry(unix_time),
+        expires_at=next_expiry_ts("angelone", unix_time, clock=eff_clock),
+        clock=eff_clock,
     )
 
 
@@ -195,16 +273,13 @@ def login_upstox(
     transport: HttpTransport,
     credentials: BrokerCredentials,
     unix_time: int | None = None,
+    *,
+    clock: ClockSeconds | None = None,
 ) -> SessionState:
-    """Upstox v2 TOTP headless flow: authenticate/v3/totp → authorized_code.
-
-    Requires ``credentials.api_key`` (client_id), ``api_secret`` (client
-    secret) and ``totp_seed``.
-    """
-    from tantra_adapters.common.base import BrokerApiError
-
+    """Upstox v2 TOTP headless flow: authenticate/v3/totp -> authorized_code."""
     base = "https://api.upstox.com"
-    code = totp_code(credentials.totp_seed.get_secret_value(), unix_time)
+    eff_clock = clock or _default_clock
+    code = totp_code(credentials.totp_seed.get_secret_value(), unix_time, clock=eff_clock)
     status, body = transport.request(
         "POST",
         f"{base}/service/login/authenticate/v3/totp",
@@ -234,32 +309,47 @@ def login_upstox(
         raise BrokerApiError(status, body)
     data = body.get("data", body) if isinstance(body, dict) else {}
     access_token = _require(data, "access_token")
-    return SessionState(access_token=access_token, expires_at=_day_expiry(unix_time))
+    return SessionState(
+        access_token=access_token,
+        expires_at=next_expiry_ts("upstox", unix_time, clock=eff_clock),
+        clock=eff_clock,
+    )
 
 
-#: Broker logins that require no interactive 2FA: a provisioned token suffices.
-TOKEN_ONLY_BROKERS = ("dhan", "kotak", "iifl", "fyers")
+def login(
+    broker: str,
+    transport: HttpTransport,
+    credentials: BrokerCredentials,
+    *,
+    clock: ClockSeconds | None = None,
+    allow_unofficial_web_login: bool = True,
+) -> SessionState:
+    """Dispatch to the broker's login flow.
 
-
-def login(broker: str, transport: HttpTransport, credentials: BrokerCredentials) -> SessionState:
-    """Dispatch to the broker's headless login flow.
-
-    Token-only brokers (Dhan, Kotak, IIFL, Fyers) validate that an access
-    token is provisioned; interactive brokers run their TOTP handshake.
+    Token-only brokers (Dhan, Kotak, IIFL, Fyers) carry ``expires_at=None``;
+    without a provisioned token they fail closed with :class:`ValueError`.
     """
+    eff_clock = clock or _default_clock
     if broker == "zerodha":
-        return login_zerodha(transport, credentials)
+        return login_zerodha(
+            transport,
+            credentials,
+            clock=eff_clock,
+            allow_unofficial_web_login=allow_unofficial_web_login,
+        )
     if broker == "angelone":
-        return login_angelone(transport, credentials)
+        return login_angelone(transport, credentials, clock=eff_clock)
     if broker == "upstox":
-        return login_upstox(transport, credentials)
+        return login_upstox(transport, credentials, clock=eff_clock)
     if broker in TOKEN_ONLY_BROKERS:
         if not credentials.access_token.get_secret_value():
             raise ValueError(
                 f"broker '{broker}' requires a provisioned access_token (no interactive login)"
             )
         return SessionState(
-            access_token=credentials.access_token.get_secret_value(), expires_at=_day_expiry()
+            access_token=credentials.access_token.get_secret_value(),
+            expires_at=None,
+            clock=eff_clock,
         )
     raise ValueError(f"unknown broker for headless login: {broker!r}")
 
@@ -269,23 +359,76 @@ def build_refresh(
     transport: HttpTransport,
     credentials: BrokerCredentials,
     session: SessionState,
+    *,
+    clock: ClockSeconds | None = None,
+    allow_unofficial_web_login: bool = True,
 ) -> Callable[[], None]:
-    """Build a ``token_refresh`` callback that re-runs the broker login flow.
+    """Build a single-flight thread-safe ``token_refresh`` callback.
 
-    The returned zero-argument callable re-authenticates via :func:`login` and
-    mutates ``credentials``/``session`` in place, so the adapter's
-    ``_headers()`` picks up the rotated access token on the retried request.
-    Token-only brokers validate that an access token is provisioned.
+    Token-only brokers (Dhan/Kotak/IIFL/Fyers) cannot refresh programmatically,
+    so refreshing a stale token-only session raises :class:`SessionExpired`.
     """
+    eff_clock = clock or session.clock
+    lock = threading.Lock()
 
     def _refresh() -> None:
-        state = login(broker, transport, credentials)
-        credentials.access_token = SecretStr(state.access_token)
-        session.access_token = state.access_token
-        session.feed_token = state.feed_token
-        session.expires_at = state.expires_at
+        with lock:
+            # Double-checked locking: if another thread just renewed the session, skip re-login.
+            if session.expires_at is not None and not session.is_expired(eff_clock()):
+                return
+            if broker in TOKEN_ONLY_BROKERS:
+                raise SessionExpired(
+                    broker, "token-only broker cannot auto-refresh; supply a new access_token"
+                )
+            state = login(
+                broker,
+                transport,
+                credentials,
+                clock=eff_clock,
+                allow_unofficial_web_login=allow_unofficial_web_login,
+            )
+            credentials.access_token = SecretStr(state.access_token)
+            session.access_token = state.access_token
+            session.feed_token = state.feed_token
+            session.expires_at = state.expires_at
 
     return _refresh
+
+
+def to_token_session(
+    broker: str,
+    transport: HttpTransport,
+    credentials: BrokerCredentials,
+    initial_state: SessionState,
+    *,
+    clock: ClockSeconds | None = None,
+    allow_unofficial_web_login: bool = True,
+) -> TokenSession:
+    """Wrap broker authentication inside the wheel's :class:`TokenSession`."""
+    eff_clock = clock or initial_state.clock
+    exp_ns = None if initial_state.expires_at is None else initial_state.expires_at * SECOND_NS
+
+    async def _refresh_async() -> Token:
+        if broker in TOKEN_ONLY_BROKERS:
+            raise SessionExpired(
+                broker, "token-only broker cannot auto-refresh; supply a new access_token"
+            )
+        state = login(
+            broker,
+            transport,
+            credentials,
+            clock=eff_clock,
+            allow_unofficial_web_login=allow_unofficial_web_login,
+        )
+        credentials.access_token = SecretStr(state.access_token)
+        next_exp = None if state.expires_at is None else state.expires_at * SECOND_NS
+        return Token(value=state.access_token, expires_at=next_exp)
+
+    return TokenSession(
+        Token(value=initial_state.access_token, expires_at=exp_ns),
+        refresh_fn=_refresh_async,
+        clock=lambda: eff_clock() * SECOND_NS,
+    )
 
 
 def _require(body: object, field: str) -> str:
@@ -314,12 +457,7 @@ def _extract_code(text: str) -> str | None:
 
 
 def _day_expiry(unix_time: int | None = None) -> int:
-    """Expire at 03:30 IST the next day (broker session roll-off)."""
-    now = unix_time if unix_time is not None else int(time.time())
-    ist_offset = 5 * 3600 + 30 * 60
-    now_ist = now + ist_offset
-    day_start_ist = now_ist - (now_ist % 86400)
-    next_0330_ist = day_start_ist + 3 * 3600 + 30 * 60
-    if next_0330_ist <= now_ist:
-        next_0330_ist += 86400
-    return next_0330_ist - ist_offset
+    """Legacy 03:30 IST expiry helper (delegates to ``next_expiry_ts('upstox')``)."""
+    exp = next_expiry_ts("upstox", unix_time)
+    assert exp is not None
+    return exp

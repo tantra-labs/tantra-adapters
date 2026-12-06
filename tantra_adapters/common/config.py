@@ -80,22 +80,20 @@ class AdapterConfig(BaseModel):
     broker: str
     base_url: str | None = Field(default=None, description="Override the production base URL")
     paper: bool = Field(default=False, description="Route through the paper broker when true")
+    proxy_url: str | None = Field(
+        default=None, description="Optional HTTP/HTTPS proxy URL for static egress IP"
+    )
+    source_address: str | None = Field(
+        default=None, description="Optional local egress IP address to bind sockets to"
+    )
     credentials: BrokerCredentials = Field(default_factory=BrokerCredentials)
 
     @classmethod
     def from_toml(cls, path: str | Path) -> AdapterConfig:
-        """Load an ``AdapterConfig`` from a TOML template file (stdlib ``tomllib``).
-
-        Templates live in ``configs/*.toml`` and share the shape: a ``broker``
-        key, optional ``base_url``/``paper`` flags, and a ``[credentials]``
-        table. Parsing is strict — an unknown broker or missing file surfaces
-        as a clear error rather than a silent default. On POSIX a file holding
-        real (non-placeholder) secrets must not be group/world-accessible.
-        """
+        """Load an ``AdapterConfig`` from a TOML template file (stdlib ``tomllib``)."""
         file_path = Path(path)
         raw = tomllib.loads(file_path.read_text(encoding="utf-8"))
         raw_credentials = raw.pop("credentials", {})
-        # Paper connections carry no broker secrets; templates hold only YOUR_* placeholders.
         if (
             os.name == "posix"
             and raw.get("paper") is not True

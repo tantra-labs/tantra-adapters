@@ -14,22 +14,45 @@ from tantra_adapters.common.models import (
     OrderSide,
     OrderStatus,
     OrderType,
+    OrderWireMap,
     Position,
+    ProductType,
     Quote,
     Tick,
+    TimeInForce,
     client_order_id_meta,
 )
 from tantra_adapters.common.parse import (
     InstrumentNotFound,
     as_decimal,
+    instrument_for_symbol,
     json_frame,
     optional_decimal,
     optional_int,
-    parse_broker_ts,
+    parse_ts,
     require,
     require_decimal,
     require_list,
     require_mapping,
+)
+
+_KOTAK_WIRE_MAP = OrderWireMap(
+    broker="kotak",
+    order_types={
+        OrderType.LIMIT: "L",
+        OrderType.MARKET: "MKT",
+        OrderType.STOP_LIMIT: "SL",
+        OrderType.STOP_MARKET: "SL-M",
+    },
+    products={
+        ProductType.DELIVERY: "C",
+        ProductType.INTRADAY: "M",
+        ProductType.MARGIN: "M",
+    },
+    time_in_force={
+        TimeInForce.DAY: "DAY",
+        TimeInForce.IOC: "IOC",
+    },
 )
 
 
@@ -56,7 +79,7 @@ class KotakAdapter(BaseRestAdapter):
         return {"Authorization": f"Bearer {self.credentials.access_token.get_secret_value()}"}
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        return list(instruments)
+        return [self.resolver.to_wire(inst, "kotak").broker_token for inst in instruments]
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
         payload = json_frame(frame)
@@ -67,18 +90,16 @@ class KotakAdapter(BaseRestAdapter):
             if not isinstance(record, dict):
                 continue
             symbol = record.get("tradingsymbol") or record.get("symbol")
-            instrument = None
-            for candidate in instruments:
-                if candidate.split(":", maxsplit=1)[-1] == symbol:
-                    instrument = candidate
-                    break
+            instrument = instrument_for_symbol(symbol, instruments)
             ltp = record.get("ltp") or record.get("last_price")
             if instrument is None or ltp is None:
                 continue
+            raw_ts = record.get("timestamp") or record.get("ts")
             ticks.append(
                 Tick(
                     instrument=instrument,
                     last_price=ltp,
+                    ts=parse_ts(raw_ts) if raw_ts else None,
                     volume=record.get("volume"),
                     bid=record.get("bid"),
                     ask=record.get("ask"),
@@ -90,29 +111,29 @@ class KotakAdapter(BaseRestAdapter):
         headers = super()._headers()
         if self.credentials.access_token.get_secret_value():
             headers["Authorization"] = f"Bearer {self.credentials.access_token.get_secret_value()}"
-
         return headers
 
     def get_quote(self, instrument: str) -> Quote:
-        exchange, symbol = self._split_instrument(instrument)
+        wire = self.resolver.to_wire(instrument, "kotak")
         body = self._get(
-            "/marketdata/v1/quote/ltp", params={"exchange": exchange, "tradingsymbol": symbol}
+            "/marketdata/v1/quote/ltp",
+            params={"exchange": wire.exchange, "tradingsymbol": wire.symbol},
         )
         data = body.get("data") if isinstance(body, dict) else None
         if not isinstance(data, dict) or not data:
             raise InstrumentNotFound(instrument)
         last = require_decimal(data, "ltp", context=f"get_quote {instrument}")
-        return Quote(instrument=instrument, last_price=last)
+        return Quote(instrument=wire.canonical, last_price=last)
 
     def get_bars(self, instrument: str, interval: str = "1D", days: int = 100) -> list[Bar]:
         """Fetch historical OHLCV candles from Kotak's market-data history API."""
-        exchange, symbol = self._split_instrument(instrument)
+        wire = self.resolver.to_wire(instrument, "kotak")
         from_date, to_date = self._bars_range(days)
         body = self._get(
             "/marketdata/v1/historical",
             params={
-                "exchange": exchange,
-                "tradingsymbol": symbol,
+                "exchange": wire.exchange,
+                "tradingsymbol": wire.symbol,
                 "interval": _kotak_interval(interval),
                 "from": from_date,
                 "to": to_date,
@@ -121,12 +142,12 @@ class KotakAdapter(BaseRestAdapter):
         bars: list[Bar] = []
         for candle in require_list(body, "data", context="get_bars"):
             raw_ts = candle.get("date") or candle.get("timestamp")
-            ts = parse_broker_ts(raw_ts) if raw_ts else None
+            ts = parse_ts(raw_ts) if raw_ts else None
             if ts is None:
                 continue
             bars.append(
                 Bar(
-                    instrument=instrument,
+                    instrument=wire.canonical,
                     interval=interval,
                     ts=ts,
                     open=require_decimal(candle, "open", context="get_bars"),
@@ -140,19 +161,14 @@ class KotakAdapter(BaseRestAdapter):
 
     def place_order(self, request: OrderRequest) -> Order:
         wire_tag = encode_order_tag(request, max_len=20, alphanumeric_only=True)
-        exchange, symbol = self._split_instrument(request.instrument)
-        order_type = {
-            OrderType.LIMIT: "L",
-            OrderType.MARKET: "MKT",
-            OrderType.STOP_LIMIT: "SL",
-            OrderType.STOP_MARKET: "SL-M",
-        }[request.order_type]
+        wire = self.resolver.to_wire(request.instrument, "kotak")
         payload = {
-            "exchange": exchange,
-            "tradingSymbol": symbol,
+            "exchange": wire.exchange,
+            "tradingSymbol": wire.symbol,
             "transactionType": "BUY" if request.side is OrderSide.BUY else "SELL",
-            "orderType": order_type,
-            "productType": "C" if request.product_type.value == "delivery" else "M",
+            "orderType": _KOTAK_WIRE_MAP.map_order_type(request.order_type),
+            "productType": _KOTAK_WIRE_MAP.map_product(request.product_type),
+            "validity": _KOTAK_WIRE_MAP.map_tif(request.time_in_force),
             "quantity": str(request.quantity),
             "price": str(request.limit_price or 0),
             "triggerPrice": str(request.trigger_price or 0),
@@ -169,7 +185,7 @@ class KotakAdapter(BaseRestAdapter):
             raise ValueError(f"order submission failed: {body!r}")
         return Order(
             order_id=order_id,
-            instrument=request.instrument,
+            instrument=wire.canonical,
             side=request.side,
             quantity=request.quantity,
             filled_quantity=Decimal(0),
@@ -194,10 +210,15 @@ class KotakAdapter(BaseRestAdapter):
             if raw_side not in ("BUY", "SELL"):
                 raise ValueError(f"{context}: unknown transactionType {raw_side!r}")
             side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
+            instrument = self.resolver.to_canonical(
+                "kotak",
+                exchange_segment=str(item.get("exchange", "")),
+                symbol=str(item.get("tradingSymbol", "")),
+            )
             orders.append(
                 Order(
                     order_id=str(require(item, "orderid", "orderId", context=context)),
-                    instrument=f"{item.get('exchange', '')}:{item.get('tradingSymbol', '')}",
+                    instrument=instrument,
                     side=side,
                     quantity=require_decimal(item, "quantity", context=context),
                     filled_quantity=require_decimal(
@@ -220,9 +241,14 @@ class KotakAdapter(BaseRestAdapter):
         body = self._get("/positions")
         positions: list[Position] = []
         for item in require_list(body, "data", context="get_positions"):
+            instrument = self.resolver.to_canonical(
+                "kotak",
+                exchange_segment=str(item.get("exchange", "")),
+                symbol=str(item.get("tradingSymbol", "")),
+            )
             positions.append(
                 Position(
-                    instrument=f"{item.get('exchange', '')}:{item.get('tradingSymbol', '')}",
+                    instrument=instrument,
                     quantity=require_decimal(item, "netQuantity", context="get_positions"),
                     average_price=require_decimal(item, "averagePrice", context="get_positions"),
                     unrealised_pnl=optional_decimal(item, "unrealizedMTOM"),
@@ -236,10 +262,3 @@ class KotakAdapter(BaseRestAdapter):
         available = require_decimal(data, "availableBalance", context="get_margin")
         used = require_decimal(data, "utilizedBalance", context="get_margin")
         return Margin(available=available, used=used, total=available + used)
-
-    @staticmethod
-    def _split_instrument(instrument: str) -> tuple[str, str]:
-        if ":" not in instrument:
-            raise ValueError(f"instrument must be <EXCHANGE>:<SYMBOL>, got {instrument!r}")
-        exchange, symbol = instrument.split(":", maxsplit=1)
-        return exchange.upper(), symbol

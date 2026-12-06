@@ -9,8 +9,8 @@ import pytest
 from pydantic import SecretStr
 
 from tantra_adapters.common.auth import SessionState, _require
-from tantra_adapters.common.base import BrokerApiError
 from tantra_adapters.common.config import AdapterConfig, BrokerCredentials
+from tantra_adapters.common.errors import BrokerApiError
 
 TOTP = "TOTPSEED123XYZ"
 PW = "pw-hunter2"
@@ -20,7 +20,11 @@ SEC = "sec-xyz-777"
 
 def _creds() -> BrokerCredentials:
     return BrokerCredentials(
-        api_key="k", access_token=TOK, api_secret=SEC, totp_seed=TOTP, password=PW
+        api_key="k",
+        access_token=SecretStr(TOK),
+        api_secret=SecretStr(SEC),
+        totp_seed=SecretStr(TOTP),
+        password=SecretStr(PW),
     )
 
 

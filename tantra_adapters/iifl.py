@@ -14,22 +14,45 @@ from tantra_adapters.common.models import (
     OrderSide,
     OrderStatus,
     OrderType,
+    OrderWireMap,
     Position,
+    ProductType,
     Quote,
     Tick,
+    TimeInForce,
     client_order_id_meta,
 )
 from tantra_adapters.common.parse import (
     InstrumentNotFound,
     as_decimal,
+    instrument_for_symbol,
     json_frame,
     optional_decimal,
     optional_int,
-    parse_broker_ts,
+    parse_ts,
     require,
     require_decimal,
     require_list,
     require_mapping,
+)
+
+_IIFL_WIRE_MAP = OrderWireMap(
+    broker="iifl",
+    order_types={
+        OrderType.LIMIT: "LIMIT",
+        OrderType.MARKET: "MARKET",
+        OrderType.STOP_LIMIT: "STOP_LIMIT",
+        OrderType.STOP_MARKET: "STOP_LOSS_MARKET",
+    },
+    products={
+        ProductType.DELIVERY: "DELIVERY",
+        ProductType.INTRADAY: "INTRADAY",
+        ProductType.MARGIN: "MARGIN",
+    },
+    time_in_force={
+        TimeInForce.DAY: "DAY",
+        TimeInForce.IOC: "IOC",
+    },
 )
 
 
@@ -59,7 +82,7 @@ class IIFLAdapter(BaseRestAdapter):
         return headers
 
     def _subscribe_channels(self, instruments: list[str]) -> list[str]:
-        return list(instruments)
+        return [self.resolver.to_wire(inst, "iifl").broker_token for inst in instruments]
 
     def _parse_tick_frame(self, frame: str, instruments: list[str]) -> list[Tick]:
         payload = json_frame(frame)
@@ -70,18 +93,16 @@ class IIFLAdapter(BaseRestAdapter):
             if not isinstance(record, dict):
                 continue
             symbol = record.get("tradingsymbol") or record.get("symbol")
-            instrument = None
-            for candidate in instruments:
-                if candidate.split(":", maxsplit=1)[-1] == symbol:
-                    instrument = candidate
-                    break
+            instrument = instrument_for_symbol(symbol, instruments)
             ltp = record.get("ltp") or record.get("last_price")
             if instrument is None or ltp is None:
                 continue
+            raw_ts = record.get("timestamp") or record.get("ts")
             ticks.append(
                 Tick(
                     instrument=instrument,
                     last_price=ltp,
+                    ts=parse_ts(raw_ts) if raw_ts else None,
                     volume=record.get("volume"),
                     bid=record.get("bid"),
                     ask=record.get("ask"),
@@ -98,25 +119,26 @@ class IIFLAdapter(BaseRestAdapter):
         return headers
 
     def get_quote(self, instrument: str) -> Quote:
-        exchange, symbol = self._split_instrument(instrument)
+        wire = self.resolver.to_wire(instrument, "iifl")
         body = self._get(
-            "/marketdata/instruments/quotes", params={"exchange": exchange, "symbol": symbol}
+            "/marketdata/instruments/quotes",
+            params={"exchange": wire.exchange, "symbol": wire.symbol},
         )
         data = body.get("data") if isinstance(body, dict) else None
         if not isinstance(data, dict) or not data:
             raise InstrumentNotFound(instrument)
         last = require_decimal(data, "ltp", "LastTradedPrice", context=f"get_quote {instrument}")
-        return Quote(instrument=instrument, last_price=last)
+        return Quote(instrument=wire.canonical, last_price=last)
 
     def get_bars(self, instrument: str, interval: str = "1d", days: int = 100) -> list[Bar]:
         """Fetch historical OHLCV candles from IIFL's market-data history API."""
-        exchange, symbol = self._split_instrument(instrument)
+        wire = self.resolver.to_wire(instrument, "iifl")
         from_date, to_date = self._bars_range(days)
         body = self._get(
             "/marketdata/instruments/historical",
             params={
-                "exchange": exchange,
-                "symbol": symbol,
+                "exchange": wire.exchange,
+                "symbol": wire.symbol,
                 "interval": _iifl_interval(interval),
                 "from": from_date,
                 "to": to_date,
@@ -125,12 +147,12 @@ class IIFLAdapter(BaseRestAdapter):
         bars: list[Bar] = []
         for candle in require_list(body, "data", context="get_bars"):
             raw_ts = candle.get("datetime") or candle.get("date") or candle.get("timestamp")
-            ts = parse_broker_ts(raw_ts) if raw_ts else None
+            ts = parse_ts(raw_ts) if raw_ts else None
             if ts is None:
                 continue
             bars.append(
                 Bar(
-                    instrument=instrument,
+                    instrument=wire.canonical,
                     interval=interval,
                     ts=ts,
                     open=require_decimal(candle, "open", context="get_bars"),
@@ -144,19 +166,14 @@ class IIFLAdapter(BaseRestAdapter):
 
     def place_order(self, request: OrderRequest) -> Order:
         wire_tag = encode_order_tag(request, max_len=30, alphanumeric_only=True)
-        exchange, symbol = self._split_instrument(request.instrument)
-        order_type = {
-            OrderType.LIMIT: "LIMIT",
-            OrderType.MARKET: "MARKET",
-            OrderType.STOP_LIMIT: "STOP_LIMIT",
-            OrderType.STOP_MARKET: "STOP_LOSS_MARKET",
-        }[request.order_type]
+        wire = self.resolver.to_wire(request.instrument, "iifl")
         payload = {
-            "exchange": exchange,
-            "tradingsymbol": symbol,
+            "exchange": wire.exchange,
+            "tradingsymbol": wire.symbol,
             "transaction_type": "BUY" if request.side is OrderSide.BUY else "SELL",
-            "order_type": order_type,
-            "product_type": "DELIVERY" if request.product_type.value == "delivery" else "INTRADAY",
+            "order_type": _IIFL_WIRE_MAP.map_order_type(request.order_type),
+            "product_type": _IIFL_WIRE_MAP.map_product(request.product_type),
+            "validity": _IIFL_WIRE_MAP.map_tif(request.time_in_force),
             "quantity": str(request.quantity),
             "price": str(request.limit_price or 0),
             "trigger_price": str(request.trigger_price or 0),
@@ -173,7 +190,7 @@ class IIFLAdapter(BaseRestAdapter):
             raise ValueError(f"order submission failed: {body!r}")
         return Order(
             order_id=order_id,
-            instrument=request.instrument,
+            instrument=wire.canonical,
             side=request.side,
             quantity=request.quantity,
             filled_quantity=Decimal(0),
@@ -199,10 +216,15 @@ class IIFLAdapter(BaseRestAdapter):
             if raw_side not in ("BUY", "SELL"):
                 raise ValueError(f"{context}: unknown transaction_type {raw_side!r}")
             side = OrderSide.BUY if raw_side == "BUY" else OrderSide.SELL
+            instrument = self.resolver.to_canonical(
+                "iifl",
+                exchange_segment=str(item.get("exchange", "")),
+                symbol=str(item.get("tradingsymbol", "")),
+            )
             orders.append(
                 Order(
                     order_id=str(require(item, "order_id", context=context)),
-                    instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
+                    instrument=instrument,
                     side=side,
                     quantity=require_decimal(item, "quantity", context=context),
                     filled_quantity=require_decimal(item, "filled_quantity", context=context),
@@ -223,9 +245,14 @@ class IIFLAdapter(BaseRestAdapter):
         body = self._get("/portfolio/positions")
         positions: list[Position] = []
         for item in require_list(body, "data", context="get_positions"):
+            instrument = self.resolver.to_canonical(
+                "iifl",
+                exchange_segment=str(item.get("exchange", "")),
+                symbol=str(item.get("tradingsymbol", "")),
+            )
             positions.append(
                 Position(
-                    instrument=f"{item.get('exchange', '')}:{item.get('tradingsymbol', '')}",
+                    instrument=instrument,
                     quantity=require_decimal(item, "net_quantity", context="get_positions"),
                     average_price=require_decimal(item, "average_price", context="get_positions"),
                     unrealised_pnl=optional_decimal(item, "unrealised_mtm"),
@@ -239,10 +266,3 @@ class IIFLAdapter(BaseRestAdapter):
         available = require_decimal(data, "available_margin", context="get_margin")
         used = require_decimal(data, "utilised_margin", context="get_margin")
         return Margin(available=available, used=used, total=available + used)
-
-    @staticmethod
-    def _split_instrument(instrument: str) -> tuple[str, str]:
-        if ":" not in instrument:
-            raise ValueError(f"instrument must be <EXCHANGE>:<SYMBOL>, got {instrument!r}")
-        exchange, symbol = instrument.split(":", maxsplit=1)
-        return exchange.upper(), symbol

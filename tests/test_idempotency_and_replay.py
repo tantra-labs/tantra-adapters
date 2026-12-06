@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 
 import pytest
+from pydantic import SecretStr
 
 from tantra_adapters.angelone import AngelOneAdapter
 from tantra_adapters.common import (
@@ -313,12 +314,12 @@ def test_401_on_place_order_does_not_replay_post() -> None:
     def _refresh() -> None:
         nonlocal refresh_calls
         refresh_calls += 1
-        adapter.credentials.access_token = f"fresh-{refresh_calls}"
+        adapter.credentials.access_token = SecretStr(f"fresh-{refresh_calls}")
         adapter.session = SessionState(access_token=f"fresh-{refresh_calls}", expires_at=4102444800)
 
     adapter = DhanAdapter(
         transport=transport,
-        credentials=BrokerCredentials(access_token="stale"),
+        credentials=BrokerCredentials(access_token=SecretStr("stale")),
         session=SessionState(access_token="stale", expires_at=4102444800),
         token_refresh=_refresh,
     )
