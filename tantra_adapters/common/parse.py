@@ -82,7 +82,7 @@ def optional_int_value(value: object) -> int | None:
         if value != value.to_integral_value():
             raise ValueError(f"expected an integer, got {value}")
         return int(value)
-    return int(value)  # type: ignore[call-overload,no-any-return]
+    return int(value)  # type: ignore[call-overload]
 
 
 def optional_int(mapping: Mapping[str, Any], *keys: str) -> int | None:

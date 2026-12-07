@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import functools
 import http.client
+import inspect
 import threading
 import time
 import urllib.error
@@ -285,7 +286,9 @@ class BaseRestAdapter:
                         except TimeoutError:
                             ping = getattr(self.ws_transport, "ping", None)
                             if callable(ping):
-                                await ping()
+                                result = ping()
+                                if inspect.isawaitable(result):
+                                    await result
                             continue
                         except ConnectionError:
                             if reconnects < self._ws_max_reconnects:
