@@ -17,7 +17,7 @@ canonical models, the paper harness, and the registry. Broker modules are
 | `OrderSide`, `OrderStatus`, `OrderType`, `ProductType`, `TimeInForce` | `StrEnum`s | `common.models` |
 | `PaperBroker`, `RecordingAdapter`, `ReplayingAdapter` | offline harness | `paper` |
 | `BROKER_ADAPTERS`, `load_adapters` | registry | `registry` |
-| `VYAAPAAR_AVAILABLE` | `bool` | `_compat` |
+| `TANTRA_AVAILABLE` | `bool` | `_compat` |
 
 ## `tantra_adapters.common`
 
@@ -48,17 +48,18 @@ dependencies but is **optional at runtime**:
 
 ```python
 try:  # exercised only when the native wheel is absent
-    from tantra import Decimal as TantraDecimal
+    from tantra import Decimal as _TantraDecimal
 
-    VYAAPAAR_AVAILABLE = True
+    TantraDecimal = _TantraDecimal
+    TANTRA_AVAILABLE = True
 except ImportError:
     TantraDecimal = Decimal
-    VYAAPAAR_AVAILABLE = False
+    TANTRA_AVAILABLE = False
 
 D = Decimal
 ```
 
-- `VYAAPAAR_AVAILABLE` lets callers (and tests) branch on native-wheel presence.
+- `TANTRA_AVAILABLE` lets callers (and tests) branch on native-wheel presence.
 - `D` is a shorthand alias for the stdlib `Decimal` used across the package.
 - The package is therefore fully offline-testable: `pytest` passes without the Rust
   wheel installed, and the zero-floats invariant holds in both modes because the

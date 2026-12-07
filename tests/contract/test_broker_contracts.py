@@ -22,6 +22,7 @@ from tantra_adapters.common.models import (
     OrderStatus,
     OrderType,
     Position,
+    ProductType,
     Quote,
     TimeInForce,
 )
@@ -560,6 +561,23 @@ def test_cross_broker_rejects_unsupported_tif(name: str) -> None:
                 order_type=OrderType.MARKET,
                 time_in_force=TimeInForce.GTD,
                 client_order_id="cid-unsupported-tif",
+            )
+        )
+
+
+@pytest.mark.parametrize("name", BROKER_NAMES)
+@pytest.mark.parametrize("product", [ProductType.COVER_ORDER, ProductType.BRACKET_ORDER])
+def test_cross_broker_rejects_unsupported_product(name: str, product: ProductType) -> None:
+    adapter, _, _ = _build(name)
+    with pytest.raises(UnsupportedOrderParameter):
+        adapter.place_order(
+            OrderRequest(
+                instrument=INSTRUMENT,
+                side=OrderSide.BUY,
+                quantity=Decimal("1"),
+                order_type=OrderType.MARKET,
+                product_type=product,
+                client_order_id="cid-unsupported-product",
             )
         )
 

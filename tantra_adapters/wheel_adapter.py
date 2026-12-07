@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -60,6 +60,7 @@ from tantra_adapters.common.errors import (
     SessionExpired,
     UnsupportedOrderParameter,
 )
+from tantra_adapters.common.live_gate import LiveOrdersDisabled, guard_live_order
 from tantra_adapters.common.models import (
     Order,
     OrderRequest,
@@ -363,59 +364,44 @@ class BrokerWheelAdapter(Adapter):
             ValueError,
         ) as exc:
             raise AdapterError(str(exc)) from exc
-        start_ns = _to_unix_ns(start)
-        end_ns = _to_unix_ns(end)
-        wheel_bars = [
+        except SessionExpired as exc:
+            raise WheelSessionExpired(str(exc)) from exc
+        return [
             WheelBar(
                 instrument_id=instrument_id,
-                ts=_to_unix_ns(b.ts),
-                open=b.open,
-                high=b.high,
-                low=b.low,
-                close=b.close,
-                volume=Decimal(b.volume or 0),
+                ts=_to_unix_ns(bar.ts),
+                open=bar.open,
+                high=bar.high,
+                low=bar.low,
+                close=bar.close,
+                volume=Decimal(bar.volume) if bar.volume is not None else Decimal("0"),
             )
-            for b in raw_bars
+            for bar in raw_bars
         ]
-        filtered = [b for b in wheel_bars if start_ns <= b.ts < end_ns]
-        return sorted(filtered, key=lambda b: b.ts)
 
     async def subscribe(
         self,
-        instruments: tuple[InstrumentId, ...],
-        *,
-        mode: StreamMode,
+        instruments: Sequence[InstrumentId],
         callback: StreamCallback,
+        *,
+        mode: StreamMode = StreamMode.LTP,
     ) -> Subscription:
         self.require_connected()
-        if not self.capabilities().supports_stream_mode(mode):
-            raise CapabilityError(f"adapter {self.name} does not support stream mode {mode.value}")
-        if self._paper is None:
-            assert self._rest is not None
-            if self._rest.ws_transport is None and not self._rest.supports_streaming:
-                raise CapabilityError(
-                    f"adapter {self.name} streaming is provided by Rust tantra-market; "
-                    "inject ws_transport for dev testing"
-                )
-        sub_id = uuid.uuid4().hex
-        canonical_list = [_to_canonical_str(iid) for iid in instruments]
+        self.capabilities().require_stream_mode(mode)
+        sub_id = str(uuid.uuid4())
+        canonical_list = [_to_canonical_str(inst) for inst in instruments]
 
         def _on_tick(tick: Tick) -> None:
-            price = tick.last_price
-            bid = tick.bid if tick.bid is not None else price
-            ask = tick.ask if tick.ask is not None else price
-            if bid > ask:
-                bid = ask
-            callback(
-                QuoteTick(
-                    instrument_id=_to_instrument_id(tick.instrument),
-                    ts=_to_unix_ns(tick.ts),
-                    bid_price=bid,
-                    ask_price=ask,
-                    bid_size=Decimal("1"),
-                    ask_size=Decimal("1"),
-                )
+            inst_id = _to_instrument_id(tick.instrument)
+            qt = QuoteTick(
+                instrument_id=inst_id,
+                ts=_to_unix_ns(tick.ts),
+                bid_price=tick.last_price,
+                ask_price=tick.last_price,
+                bid_size=Decimal("1"),
+                ask_size=Decimal("1"),
             )
+            callback(qt)
 
         if self._rest is not None and self._rest.ws_transport is not None:
             task = asyncio.create_task(self._rest.subscribe_ticks(canonical_list, _on_tick))
@@ -426,7 +412,7 @@ class BrokerWheelAdapter(Adapter):
                 return None
 
             self._subscriptions[sub_id] = asyncio.create_task(_noop())
-        return Subscription(id=sub_id, instruments=instruments, mode=mode)
+        return Subscription(id=sub_id, instruments=tuple(instruments), mode=mode)
 
     async def unsubscribe(self, subscription_id: str) -> None:
         self.require_connected()
@@ -460,6 +446,12 @@ class BrokerWheelAdapter(Adapter):
                 f"adapter {self.name} cannot express order parameters "
                 f"({intent.order_type}, {product}, {intent.time_in_force})"
             )
+
+        if self._paper is None and self._rest is not None:
+            try:
+                guard_live_order(type(self._rest).__name__, self._rest._live_orders_enabled)
+            except LiveOrdersDisabled as exc:
+                raise AdapterError(str(exc)) from exc
 
         if client_order_id is not None:
             existing = await asyncio.to_thread(
@@ -525,7 +517,13 @@ class BrokerWheelAdapter(Adapter):
         self.require_capabilities(Capability.CANCEL_ORDER)
         try:
             await asyncio.to_thread(self._backend().cancel_order, order_id)
-        except (BrokerApiError, KeyError, MissingBrokerField, ValueError) as exc:
+        except (
+            BrokerApiError,
+            KeyError,
+            LiveOrdersDisabled,
+            MissingBrokerField,
+            ValueError,
+        ) as exc:
             raise AdapterError(str(exc)) from exc
 
     async def cancel_all(

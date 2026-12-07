@@ -1,6 +1,6 @@
 # 0005 — tantra-adapters design review (2026-11): safe order path, broker-contract conformance & ACL hygiene
 
-**Status**: In Progress (2026-12-06 — Wave 1 complete: Gaps 0008, 0009, 0011–0018 closed; Gap 0019 adapter-side complete, `tantra-examples` deferred to Wave 2; Gap 0010 deferred to Wave 4)
+**Status**: In Progress (2026-12-07 — Gaps 0008, 0009, 0011–0019 closed; negative product/TIF contract tests added for 0010; Gap 0010 Rust golden-vector sync deferred to Wave 4)
 **Scope**: `tantra-adapters` · **Umbrella**: root `docs/plans/0021-workspace-design-review-2026-11.md`
 
 ## 0. Executive Summary & Objective
@@ -27,7 +27,7 @@ Python adapters send no tag/algo id and ignore TIF/product on 5 of 7 brokers; Ru
 |---|---|---|---|
 | ~~[0008](../gaps/README.md#closed-gaps)~~ | No idempotency token or algo tag; POSTs auto-retry and replay | design-flaw | **closed (2026-11-25)** |
 | ~~[0009](../gaps/README.md#closed-gaps)~~ | Entry-point plugins do not satisfy the wheel `Adapter` contract | design-flaw | **closed (2026-12-06)** |
-| [0010](../gaps/0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | duplication | high *(deferred to Wave 4)* |
+| [0010](../gaps/0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | duplication | high *(negative contract tests added; Wave 4 vector sync deferred)* |
 | ~~0011~~ | Python live order path un-gated | design-flaw | **closed (`5d2070e`)** |
 | ~~[0012](../gaps/README.md#closed-gaps)~~ | Raw broker identifiers leak through the ACL; no instrument master | design-flaw | **closed (2026-12-06)** |
 | ~~0013~~ | Missing data fabricated as zero | design-flaw | **closed (`64cf83f`)** |
@@ -36,7 +36,7 @@ Python adapters send no tag/algo id and ignore TIF/product on 5 of 7 brokers; Ru
 | ~~[0016](../gaps/README.md#closed-gaps)~~ | Naive datetimes and mixed IST/UTC | design-flaw | **closed (2026-12-06)** |
 | ~~[0017](../gaps/README.md#closed-gaps)~~ | Tick streaming lacks reconnect/resubscribe/backpressure | design-flaw | **closed (2026-12-06)** |
 | ~~[0018](../gaps/README.md#closed-gaps)~~ | Rate limiting reactive only, not per API key | design-flaw | **closed (2026-12-06)** |
-| [0019](../gaps/0019-paper-flag-advisory-and-examples-gate.md) | Residual of 0011: `paper` config flag is advisory; `tantra-examples` gate not pointed at adapter gate | residual | medium *(adapter-side done; examples in Wave 2)* |
+| ~~[0019](../gaps/README.md#closed-gaps)~~ | Residual of 0011: `paper` config flag is advisory; `tantra-examples` gate not pointed at adapter gate | residual | **closed (2026-12-07)** |
 
 Plan-only items (no standalone gap doc):
 - R1 — Shared contract suite, live-test gating and CI wheel install: `tests/contract/test_broker_contracts.py` + `test_entry_points.py` implemented with `@pytest.mark.live` gated by `TANTRA_LIVE_TESTS=1`; CI wheel install wired in Root Plan `0023`.
@@ -53,8 +53,8 @@ Plan-only items (no standalone gap doc):
 
 **Gate**: `ruff check .`, `ruff format --check .`, `mypy --strict`, `pytest -q tests` — green.
 
-### Phase B — Contract conformance and de-duplication (Wave 1 items complete; Gap 0010 deferred to Wave 4)
-1. R1: `tests/contract/` parametrized suite over all 7 brokers + `@pytest.mark.live` marker (`pyproject.toml`).
+### Phase B — Contract conformance and de-duplication (Wave 1–2 items complete; Gap 0010 deferred to Wave 4)
+1. R1: `tests/contract/` parametrized suite over all 7 brokers (including unsupported TIF/product negative tests) + `@pytest.mark.live` marker (`pyproject.toml`).
 2. ~~Gap 0009~~ (closed 2026-12-06): async `BrokerWheelAdapter` wrappers + 7 `*PortAdapter` entry points in `wheel_adapter.py`; removed `load_adapters()`.
 3. Gap 0010 (deferred to Wave 4): consume Rust golden mapping vectors (`tantra-exec/crates/tantra-exec-*/tests/fixtures/`).
 4. R2: moved `BrokerApiError` & domain errors to `common/errors.py`; unified `split_instrument` in `common/parse.py`.
@@ -66,7 +66,7 @@ Plan-only items (no standalone gap doc):
 1. ~~Gap 0014~~ (closed 2026-12-06): per-broker `SESSION_POLICIES` TTL table, single-flight refresh lock, `SessionExpired` for token-only brokers, `TokenSession` bridge, Zerodha checksum exchange & gated unofficial login.
 2. ~~Gap 0018~~ (closed 2026-12-06): shared `RateLimiterRegistry` per `(broker, api_key)`, `proxy_url`/`source_address`, async-safe acquire.
 3. ~~Gap 0017~~ (closed 2026-12-06): reconnecting/resubscribing/heartbeat `subscribe_ticks()` decoupled with bounded queue & `BackpressurePolicy`; `supports_streaming=False` capability default until real transport is injected.
-4. Packaging: `AdapterConfig.load` env-var overlay beside `from_toml` and `paper=True` execution routing in `create_adapter`.
+4. Packaging: `AdapterConfig.load` env-var overlay beside `from_toml` and `paper=True` execution routing in `create_adapter`; `tantra-examples` (`0019`) delegated to `allow_live` / `LiveOrdersDisabled`.
 
 **Gate**: Phase A gate plus fake-clock rate-limit, fuzz, smoke, and reconnect tests — green.
 

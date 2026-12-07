@@ -34,7 +34,7 @@ transport abstraction, and broker wire mappings described in
 - `paper.py` — deterministic `PaperBroker` + `RecordingAdapter`/`ReplayingAdapter`.
 - `registry.py` — `tantra.adapters` entry-point discovery with a built-in
   fallback registry.
-- `_compat.py` — optional `tantra` native-wheel fallback (`VYAAPAAR_AVAILABLE`).
+- `_compat.py` — optional `tantra` native-wheel fallback (`TANTRA_AVAILABLE`).
 
 ### 3. Add Tests, Configs, Examples & Tooling
 

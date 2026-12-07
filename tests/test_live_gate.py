@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from decimal import Decimal
 
 import pytest
+from tantra.adapters.errors import AdapterError
+from tantra.adapters.models import Product
+from tantra.instrument import InstrumentId
+from tantra.order import OrderIntent
+from tantra.order import OrderSide as WheelOrderSide
+from tantra.order import OrderType as WheelOrderType
 
 from tantra_adapters.angelone import AngelOneAdapter
 from tantra_adapters.common.live_gate import ALLOW_LIVE_ENV, LiveOrdersDisabled
@@ -17,6 +24,7 @@ from tantra_adapters.iifl import IIFLAdapter
 from tantra_adapters.kotak import KotakAdapter
 from tantra_adapters.paper import PaperBroker
 from tantra_adapters.upstox import UpstoxAdapter
+from tantra_adapters.wheel_adapter import DhanPortAdapter
 from tantra_adapters.zerodha import ZerodhaAdapter
 
 ALL_ADAPTERS = [
@@ -86,6 +94,32 @@ def test_env_enables_and_explicit_false_overrides(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(LiveOrdersDisabled):
         disabled.place_order(_request())
     assert transport is disabled.transport
+
+
+def test_wheel_adapter_live_gate_blocks_before_idempotency_lookup() -> None:
+    transport = MockTransport()
+    adapter = DhanPortAdapter(transport=transport, allow_live=False)
+    intent = OrderIntent(
+        instrument_id=InstrumentId(symbol="RELIANCE", exchange="NSE"),
+        side=WheelOrderSide.BUY,
+        quantity=Decimal("1"),
+        order_type=WheelOrderType.MARKET,
+    )
+
+    async def _run() -> None:
+        await adapter.connect()
+        try:
+            with pytest.raises(AdapterError, match=ALLOW_LIVE_ENV):
+                await adapter.place_order(
+                    intent, product=Product.INTRADAY, client_order_id="cid-no-net"
+                )
+            with pytest.raises(AdapterError, match=ALLOW_LIVE_ENV):
+                await adapter.cancel_order("ORD-1")
+        finally:
+            await adapter.disconnect()
+
+    asyncio.run(_run())
+    assert transport.history == []
 
 
 def test_paper_broker_unaffected() -> None:
