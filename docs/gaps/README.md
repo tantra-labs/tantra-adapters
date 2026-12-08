@@ -10,6 +10,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | # | Title | Severity | Status | Plan |
 |---|-------|----------|--------|------|
 | [0010](0010-python-rust-mapping-divergence.md) | Same brokers mapped twice with divergent, lossy semantics | high | open *(negative product/TIF contract tests added; full vector sync deferred to Wave 4 pending `tantra-exec` golden vectors)* | [0005](../plans/0005-design-review-2026-11.md) |
+| [0020](0020-bar-normaliser-interval-golden-vectors.md) | No golden vectors for per-broker bar normalisers with `interval` (core 0009) | low | open | — |
 
 ## Closed Gaps
 
