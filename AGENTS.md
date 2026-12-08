@@ -1,38 +1,14 @@
-# `tantra-adapters` Agent Guidelines & Architecture Invariants
+# tantra-adapters (L6)
+Broker REST/WS Python adapters (Zerodha Kite, Upstox, Angel One, Dhan): normalise responses into canonical types (`Bar`, `Order`, `Position`, `Margin`), headless TOTP auth, paper-trading mocks with recorded fixtures for deterministic CI. Check `.agents/HANDOFF.md` for pending migrations.
 
-**Subsystem**: Adapters (Broker REST & WebSocket Python Adapters)
-**Language**: Python
-**Primary Responsibility**: Production Python client wrappers for Indian brokers: Zerodha Kite, Upstox, Angel One, and Dhan.
+## Invariants
+- Raw broker symbols never leave the adapter (anti-corruption layer).
+- `decimal.Decimal` for all financial values; PEP 621 `pyproject.toml`; strict typing.
+- Tests only in `tests/` (e.g. `tests/test_dhan.py`).
 
----
+## Required skills & rules
+- Skills: `simplify`, `code-review` (reviewer pass after non-trivial implementation).
+- Rules (auto-load on matching files): testing-and-verification, coding-and-ddd (Decimal from strings, never floats), interface-first-and-modularity, security-and-secrets (credentials/TOTP never logged); plus gap-tracking/handoff-hygiene when touching `docs/{gaps,plans}` or `.agents/HANDOFF.md`.
 
-## 1. Role & Architectural Hints
-* `tantra-adapters` implements broker-specific communication protocols:
-  1. Standardizes broker API responses into canonical types (`Bar`, `Order`, `Position`, `Margin`).
-  2. Headless authentication support (TOTP).
-  3. Paper-trading mock harnesses with fixture recording for deterministic CI testing.
-* **Idea Inheritance**:
-  - **OpenAlgo / DhanHQ-py / KiteConnect**: Modern idiomatic Python broker clients.
-
----
-
-## 2. Coding Guidelines (DDD & TDD)
-* **PEP 621 Standard**: Modern `pyproject.toml` configuration; managed with `uv` or `pip`.
-* **Type Safety**: Strictly enforced type annotations (`pyright` / `mypy` strict mode).
-* **Zero Floats Policy**: Decimals (`decimal.Decimal`) for all financial values.
-* **TDD & Parallel Test Directory Rule (MANDATORY)**:
-  - Tests live in `tests/` parallel to `src/`, or in a `src/tests/` module directory (e.g. `tests/test_dhan.py`, `tests/test_zerodha.py`).
-* **Check .agents/HANDOFF.md**: Review pending adapter migrations and contract status.
-
----
-
-## 3. Development & CI Workflow
-* **Linting & Formatting**:
-  ```bash
-  ruff check .
-  ruff format --check .
-  ```
-* **Testing**:
-  ```bash
-  pytest -q -rs
-  ```
+## Verify
+`ruff check . && ruff format --check . && mypy --strict && pytest -v`
